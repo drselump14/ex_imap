@@ -233,6 +233,21 @@ defmodule ExImap.ServerTest do
     end
   end
 
+  test "plain-text commands sent along with STARTTLS are not run" do
+    sock = connect(start(tls: ElixirServer.tls_options()))
+    send_line(sock, "a STARTTLS\r\nb LOGIN user pass\r\nc CREATE injected")
+    assert "a OK " <> _ = recv(sock)
+    :inet.setopts(sock, packet: :raw)
+    refute read_all(sock, "") =~ ~r/^[bc] /m
+  end
+
+  defp read_all(sock, acc) do
+    case :gen_tcp.recv(sock, 0, 6_000) do
+      {:ok, data} -> read_all(sock, acc <> data)
+      {:error, :closed} -> acc
+    end
+  end
+
   test "STARTTLS with the TLS handshake in the same packet" do
     server = start(tls: ElixirServer.tls_options())
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
@@ -264,8 +279,14 @@ defmodule ExImap.ServerTest do
 
     :ok = :ssl.send(sock, "a LOGIN user pass\r\n")
     assert {:ok, "a OK " <> _} = :ssl.recv(sock, 0, 2_000)
-    :ok = :ssl.send(sock, "a LOGOUT\r\n")
-    assert {:ok, "* BYE " <> _} = :ssl.recv(sock, 0, 2_000)
+    :ok = :ssl.send(sock, "a NOOP\r\n")
+    assert {:ok, "a OK " <> _} = :ssl.recv(sock, 0, 2_000)
+
+    # The connection ends when the client goes away without a TLS goodbye.
+    [conn] = Map.keys(:sys.get_state(server).conns)
+    ref = Process.monitor(conn)
+    :ok = stop_supervised(Task)
+    assert_receive {:DOWN, ^ref, :process, ^conn, _}, 2_000
   end
 
   defp relay(client, remote) do

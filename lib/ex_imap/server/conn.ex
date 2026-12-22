@@ -1051,20 +1051,18 @@ defmodule ExImap.Server.Conn do
         {:ok, local_server} = :gen_tcp.accept(local_listener, timeout)
         :gen_tcp.close(local_listener)
 
+        # Make sure that no other local process connected first.
+        {:ok, address} = :inet.sockname(local_client)
+        {:ok, ^address} = :inet.peername(local_server)
+
         remote = conn.sock
 
-        relay_to_ssl =
-          spawn(fn ->
-            :ok = :gen_tcp.send(local_client, buffered)
-            relay_loop(remote, :gen_tcp, local_client, :gen_tcp)
-          end)
+        spawn(fn ->
+          :ok = :gen_tcp.send(local_client, buffered)
+          relay_loop(remote, local_client)
+        end)
 
-        relay_from_ssl =
-          spawn(fn ->
-            relay_loop(local_client, :gen_tcp, remote, :gen_tcp)
-          end)
-
-        maybe_link_relays(relay_to_ssl, relay_from_ssl)
+        spawn(fn -> relay_loop(local_client, remote) end)
 
         case :ssl.handshake(local_server, tls_opts || [], timeout) do
           {:ok, ssl_sock} ->
@@ -1081,41 +1079,13 @@ defmodule ExImap.Server.Conn do
     end
   end
 
-  defp maybe_link_relays(a, b) do
-    Process.monitor(a)
-    Process.monitor(b)
-    :ok
-  end
-
-  defp relay_loop(from_sock, from_transport, to_sock, to_transport) do
-    case from_transport do
-      :gen_tcp ->
-        case :gen_tcp.recv(from_sock, 0) do
-          {:ok, data} ->
-            case to_transport do
-              :gen_tcp -> :gen_tcp.send(to_sock, data)
-              :ssl -> :ssl.send(to_sock, data)
-            end
-
-            relay_loop(from_sock, from_transport, to_sock, to_transport)
-
-          {:error, _} ->
-            :ok
-        end
-
-      :ssl ->
-        case :ssl.recv(from_sock, 0) do
-          {:ok, data} ->
-            case to_transport do
-              :gen_tcp -> :gen_tcp.send(to_sock, data)
-              :ssl -> :ssl.send(to_sock, data)
-            end
-
-            relay_loop(from_sock, from_transport, to_sock, to_transport)
-
-          {:error, _} ->
-            :ok
-        end
+  # Copies data until one side is closed, and then passes that on.
+  defp relay_loop(from_sock, to_sock) do
+    with {:ok, data} <- :gen_tcp.recv(from_sock, 0),
+         :ok <- :gen_tcp.send(to_sock, data) do
+      relay_loop(from_sock, to_sock)
+    else
+      {:error, _reason} -> :gen_tcp.shutdown(to_sock, :write)
     end
   end
 
