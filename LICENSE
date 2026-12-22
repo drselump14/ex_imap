@@ -5,7 +5,7 @@ Copyright (c) 2016 Proton Technologies AG
 Copyright (c) 2023 Simon Ser
 Copyright (c) 2026 The ex_imap contributors
 
-ex_imap is an Elixir port of the client side of go-imap v2
+ex_imap is an Elixir port of the client and server of go-imap v2
 (https://github.com/emersion/go-imap), which is distributed under the
 license below.
 

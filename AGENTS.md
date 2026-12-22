@@ -1,8 +1,6 @@
 # AGENTS.md
 
-Rules for this repository, adapted from
-[phoenix-base](https://github.com/drselump14/phoenix-base) `AGENTS.md`
-(Elixir, Mix and test guidelines).
+Rules for this repository: Elixir, Mix and test guidelines.
 
 ## Project guidelines
 
