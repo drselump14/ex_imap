@@ -38,6 +38,9 @@ defmodule ExImap.Server do
 
   alias ExImap.Server.Conn
 
+  # The default of 5 makes the system drop clients that connect at the same time.
+  @backlog 1024
+
   defstruct [
     :listen_sock,
     :transport,
@@ -189,13 +192,16 @@ defmodule ExImap.Server do
                 packet: :raw,
                 ip: ip,
                 reuseaddr: true,
-                nodelay: true
+                nodelay: true,
+                backlog: @backlog
               ]
 
               :gen_tcp.listen(port, listen_opts)
 
             :ssl ->
-              listen_opts = [ip: ip, reuseaddr: true, active: false, mode: :binary] ++ tls
+              listen_opts =
+                [ip: ip, reuseaddr: true, active: false, mode: :binary, backlog: @backlog] ++ tls
+
               :ssl.listen(port, listen_opts)
           end
 
@@ -262,10 +268,12 @@ defmodule ExImap.Server do
     {:noreply, %{state | conns: conns}}
   end
 
-  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
+  def handle_info({:DOWN, ref, :process, pid, reason}, state) do
     cond do
+      # Without the acceptor the server is useless. Stop, so that a supervisor
+      # can start it again.
       match?({^pid, ^ref}, state.acceptor) ->
-        {:noreply, %{state | acceptor: nil}}
+        {:stop, {:acceptor_down, reason}, %{state | acceptor: nil}}
 
       true ->
         conns =

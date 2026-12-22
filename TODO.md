@@ -12,12 +12,13 @@ Last updated 2026-12-22. Run `mix precommit` before and after changes.
 
 ## Server
 
-- [ ] `conn.ex` has over 3000 lines. Split it by command group, as upstream does.
+- [ ] `conn.ex` still has about 2400 lines after moving the FETCH, SEARCH and LIST
+      parsing out. APPEND, SASL and the STARTTLS relay could follow.
 
 ## Client, beyond go-imap
 
 - [ ] COMPRESS, MULTIAPPEND, REPLACE, APPEND with literal8, LIST-METADATA.
-- [ ] Charsets other than UTF-8, ASCII and Latin-1; RFC 2231 continuations.
+- [ ] Charsets other than UTF-8, ASCII, Latin-1 and Windows-1252.
 
 ## Client, still missing from the port
 

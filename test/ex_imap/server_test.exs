@@ -293,6 +293,28 @@ defmodule ExImap.ServerTest do
     assert ["a NO [TRYCREATE] " <> _] = command(sock, "MOVE 1 nope")
   end
 
+  test "many clients can connect at the same time" do
+    server = start()
+
+    socks =
+      1..100
+      |> Task.async_stream(fn _ -> server |> login() end,
+        max_concurrency: 100
+      )
+      |> Enum.map(fn {:ok, sock} -> sock end)
+
+    assert length(socks) == 100
+  end
+
+  test "the server stops when it can no longer accept clients" do
+    Process.flag(:trap_exit, true)
+    mem = ElixirServer.backend()
+    {:ok, server} = Server.start_link(new_session: fn _ -> {:ok, MemServer.new_session(mem)} end)
+    {acceptor, _ref} = :sys.get_state(server).acceptor
+    Process.exit(acceptor, :kill)
+    assert_receive {:EXIT, ^server, {:acceptor_down, :killed}}, 1_000
+  end
+
   test "close sends BYE" do
     server = start()
     sock = login(server)

@@ -135,6 +135,8 @@ Differences from go-imap's server:
 * FETCH does not set `\Seen` in a mailbox opened with EXAMINE.
 * APPEND before login is limited to 4096 bytes, and a refused non-synchronising
   literal ends the connection.
+* Broken messages are read more leniently. For example, the last part of a
+  multipart without a closing boundary is returned, where go-imap returns nothing.
 * STORE, EXPUNGE and MOVE are refused in a mailbox opened with EXAMINE.
 
 ## Architecture
@@ -190,7 +192,7 @@ Differences from go-imap's server:
   COPYUID, MODIFIED, CLOSED, BADCHARSET and the RFC 5530 codes. Unknown codes are
   kept as `{:other, name, raw}`.
 * ENVELOPE subjects and display names have RFC 2047 encoded words decoded
-  (UTF-8, US-ASCII and Latin-1 only). Dates are parsed into UTC `DateTime`s.
+  (UTF-8, US-ASCII, Latin-1 and Windows-1252 only). Dates are parsed into UTC `DateTime`s.
 * System flags are normalised to their RFC spelling (`\seen` becomes `\Seen`).
 
 ## Not implemented
@@ -202,8 +204,8 @@ Differences from go-imap's server:
   strings/literals according to capabilities).
 * Streaming FETCH bodies. Bodies are returned as binaries, and a whole response
   is buffered before it is parsed.
-* RFC 2231 parameter continuations, and charsets other than UTF-8, ASCII and
-  Latin-1 in encoded words.
+* Charsets other than UTF-8, ASCII, Latin-1 and Windows-1252 in encoded words
+  and parameters.
 
 ## Testing
 

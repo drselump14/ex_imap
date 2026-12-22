@@ -124,8 +124,13 @@ defmodule ExImap.Server.SessionTracker do
   Returns `0` if the message does not exist from the client's point of view.
   """
   @spec encode_seq_num(t(), non_neg_integer()) :: non_neg_integer()
-  def encode_seq_num(tracker, seq), do: GenServer.call(tracker, {:encode_seq_num, seq})
+  def encode_seq_num(tracker, seq), do: tracker |> encode_seq_nums([seq]) |> hd()
 
+  @doc "Like `encode_seq_num/2` for many numbers, with a single call to the tracker."
+  @spec encode_seq_nums(t(), Enumerable.t()) :: [non_neg_integer()]
+  def encode_seq_nums(tracker, seqs), do: GenServer.call(tracker, {:encode_seq_nums, seqs})
+
+  # `queue` holds the updates with the newest first.
   @impl true
   def init(state), do: {:ok, Map.merge(state, %{queue: [], waiter: nil})}
 
@@ -135,7 +140,7 @@ defmodule ExImap.Server.SessionTracker do
   end
 
   def handle_call({:queue, update, total}, _from, state) do
-    state = %{state | queue: state.queue ++ [update], num_messages: total}
+    state = %{state | queue: [update | state.queue], num_messages: total}
 
     if is_pid(state.waiter) do
       send(state.waiter, {:tracker_update, self()})
@@ -145,12 +150,14 @@ defmodule ExImap.Server.SessionTracker do
   end
 
   def handle_call({:take, true}, _from, state) do
-    {:reply, state.queue, %{state | queue: []}}
+    {:reply, Enum.reverse(state.queue), %{state | queue: []}}
   end
 
   def handle_call({:take, false}, _from, state) do
-    {taken, rest} = Enum.split_while(state.queue, fn update -> elem(update, 0) != :expunge end)
-    {:reply, taken, %{state | queue: rest}}
+    {taken, rest} =
+      state.queue |> Enum.reverse() |> Enum.split_while(&(elem(&1, 0) != :expunge))
+
+    {:reply, taken, %{state | queue: Enum.reverse(rest)}}
   end
 
   def handle_call({:register_waiter, pid}, _from, state) do
@@ -175,7 +182,7 @@ defmodule ExImap.Server.SessionTracker do
       if seq == 0 do
         0
       else
-        seq = apply_expunges(state.queue, seq)
+        seq = state.queue |> Enum.reverse() |> apply_expunges(seq)
 
         if seq > state.num_messages do
           0
@@ -187,21 +194,21 @@ defmodule ExImap.Server.SessionTracker do
     {:reply, result, state}
   end
 
-  def handle_call({:encode_seq_num, seq}, _from, state) do
-    result =
-      if seq == 0 or seq > state.num_messages do
-        0
-      else
-        state.queue
-        |> Enum.reverse()
-        |> Enum.reduce(seq, fn
-          {:num_messages, n}, acc when acc == n -> 0
-          {:expunge, expunge}, acc when acc >= expunge -> acc + 1
-          _update, acc -> acc
-        end)
-      end
+  def handle_call({:encode_seq_nums, seqs}, _from, state) do
+    # Flag updates do not change sequence numbers.
+    queue = Enum.filter(state.queue, &(elem(&1, 0) in [:num_messages, :expunge]))
 
-    {:reply, result, state}
+    {:reply, Enum.map(seqs, &encode(&1, queue, state.num_messages)), state}
+  end
+
+  defp encode(seq, _queue, num_messages) when seq == 0 or seq > num_messages, do: 0
+
+  defp encode(seq, queue, _num_messages) do
+    Enum.reduce(queue, seq, fn
+      {:num_messages, n}, acc when acc == n -> 0
+      {:expunge, expunge}, acc when acc >= expunge -> acc + 1
+      _update, acc -> acc
+    end)
   end
 
   defp apply_expunges(queue, seq) do

@@ -160,8 +160,7 @@ defmodule ExImap.MemServer.Mailbox do
     criteria = static_criteria(criteria, state)
 
     matches =
-      for {msg, seq} <- Enum.with_index(state.messages, 1),
-          client_seq = SessionTracker.encode_seq_num(tracker, seq),
+      for {_seq, client_seq, msg} <- numbered(state, tracker),
           Message.match?(msg, client_seq, criteria),
           do: {client_seq, msg.uid}
 
@@ -210,10 +209,15 @@ defmodule ExImap.MemServer.Mailbox do
   defp select(state, tracker, {kind, set}) do
     set = static_set(set, max_num(state, kind))
 
-    for {msg, seq} <- Enum.with_index(state.messages, 1),
-        client_seq = SessionTracker.encode_seq_num(tracker, seq),
+    for {seq, client_seq, msg} <- numbered(state, tracker),
         NumSet.contains?(set, if(kind == :uid, do: msg.uid, else: client_seq)),
         do: {seq, client_seq, msg}
+  end
+
+  # All messages as {server_seq, client_seq, message}.
+  defp numbered(state, tracker) do
+    seqs = Enum.to_list(1..length(state.messages)//1)
+    Enum.zip([seqs, SessionTracker.encode_seq_nums(tracker, seqs), state.messages])
   end
 
   defp update(state, tracker, set, fun, source) do
