@@ -305,8 +305,18 @@ defmodule ExImap.Parser do
     "UNKNOWN-CTE" => :unknown_cte
   }
 
+  # A malformed code must not hide the response: without its tagged response a
+  # command would wait until it times out.
   @doc false
   def decode_code(name, args) do
+    do_decode_code(name, args)
+  rescue
+    _ -> {:other, name, args}
+  catch
+    {:parse_error, _} -> {:other, name, args}
+  end
+
+  defp do_decode_code(name, args) do
     case {name, args && safe_tokens(args)} do
       {"UIDVALIDITY", [n]} -> {:uidvalidity, int!(n)}
       {"UIDNEXT", [n]} -> {:uidnext, int!(n)}

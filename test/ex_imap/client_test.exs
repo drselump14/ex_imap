@@ -251,6 +251,22 @@ defmodule ExImap.ClientTest do
       assert :ok = FakeServer.await(fs)
     end
 
+    test "a malformed response code does not hide the result of the command" do
+      {c, fs} =
+        start([
+          {:send, @greet},
+          {:expect, "T1 APPEND INBOX {5}\r\n"},
+          {:send, "+ go ahead\r\n"},
+          {:expect, "hello\r\n"},
+          {:send, "* OK [UIDNEXT x] ignored\r\nT1 OK [APPENDUID x y] done\r\n"}
+        ])
+
+      assert {:ok, %ExImap.AppendData{uid: nil}} =
+               Client.append(c, "INBOX", "hello", timeout: 1_000)
+
+      assert :ok = FakeServer.await(fs)
+    end
+
     test "ESEARCH is matched by its TAG correlator; RETURN options are sent" do
       {c, fs} =
         start([

@@ -110,6 +110,17 @@ defmodule ExImap.ParserTest do
   end
 
   describe "status responses" do
+    test "malformed codes are returned as text" do
+      for {code, expected} <- [
+            {"APPENDUID x y", {:other, "APPENDUID", "x y"}},
+            {"COPYUID 1 1:x 3", {:other, "COPYUID", "1 1:x 3"}},
+            {"UIDNEXT", {:other, "UIDNEXT", nil}}
+          ] do
+        assert ExImap.Parser.parse("T1 OK [#{code}] done\r\n") ==
+                 {:ok, {:tagged, "T1", :ok, expected, "done"}}
+      end
+    end
+
     test "tagged OK/NO/BAD" do
       assert parse!("T1 OK LOGIN completed\r\n") == {:tagged, "T1", :ok, nil, "LOGIN completed"}
 
