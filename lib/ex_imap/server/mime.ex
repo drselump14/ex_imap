@@ -16,20 +16,18 @@ defmodule ExImap.Server.MIME do
     %{header: parse_header(header_bin), body: body, raw: raw}
   end
 
+  # The header ends at the first empty line, which can be the very first line.
   @spec split_head_body(binary()) :: {binary(), binary()}
+  def split_head_body(<<"\r\n", body::binary>>), do: {"", body}
+  def split_head_body(<<"\n", body::binary>>), do: {"", body}
+
   def split_head_body(raw) do
-    case :binary.match(raw, "\r\n\r\n") do
-      {i, 4} ->
-        {binary_part(raw, 0, i), binary_part(raw, i + 4, byte_size(raw) - i - 4)}
+    case :binary.match(raw, ["\n\r\n", "\n\n"]) do
+      {i, len} ->
+        {binary_part(raw, 0, i), binary_part(raw, i + len, byte_size(raw) - i - len)}
 
       :nomatch ->
-        case :binary.match(raw, "\n\n") do
-          {i, 2} ->
-            {binary_part(raw, 0, i), binary_part(raw, i + 2, byte_size(raw) - i - 2)}
-
-          :nomatch ->
-            {"", raw}
-        end
+        {"", raw}
     end
   end
 

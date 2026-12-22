@@ -36,6 +36,9 @@ defmodule ExImap.ServerWireTest do
              Content-Transfer-Encoding: base64
 
              AAECAw==
+             --xyz
+
+             no headers
              --xyz--
              """
              |> String.replace("\n", "\r\n")
@@ -136,6 +139,8 @@ defmodule ExImap.ServerWireTest do
       in_box([
         "CREATE box",
         "CREATE box/sub/",
+        "CREATE ~box",
+        "DELETE ~box",
         "CREATE \"R&AOk-sum&AOk- a\"",
         ~s|LIST "" *|,
         ~s|LIST "" %|,
@@ -191,6 +196,7 @@ defmodule ExImap.ServerWireTest do
         "FETCH 1 BODY.PEEK[HEADER.FIELDS.NOT (Subject Date)]",
         "FETCH 1 (BODY.PEEK[1] BODY.PEEK[1.MIME] BODY.PEEK[2] BODY.PEEK[2.HEADER] BODY.PEEK[2.TEXT] BODY.PEEK[2.1])",
         "FETCH 1 (BODY.PEEK[3] BODY.PEEK[4] BODY.PEEK[]<0.20> BODY.PEEK[]<100000.5>)",
+        "FETCH 1 (BODY.PEEK[4] BODY.PEEK[4.MIME] BINARY.PEEK[4])",
         "FETCH 1 (BINARY.PEEK[1] BINARY.PEEK[3] BINARY.SIZE[1] BINARY.SIZE[3])",
         "FETCH 2 (BODY.PEEK[1] BODY.PEEK[1.MIME] BODY.PEEK[TEXT])",
         "FETCH 2 (RFC822.HEADER RFC822.PEEK)",

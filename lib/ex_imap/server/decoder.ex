@@ -97,8 +97,6 @@ defmodule ExImap.Server.Decoder do
   defp read_value(<<"~{", rest::binary>>, lits), do: read_literal(rest, lits)
   defp read_value(<<"{", rest::binary>>, lits), do: read_literal(rest, lits)
 
-  defp read_value(<<"~", _::binary>>, _lits), do: throw({:syntax, "unexpected character"})
-
   defp read_value(bin, lits) do
     case scan_atom(bin, 0) do
       {0, _} -> throw({:syntax, "unexpected character"})
