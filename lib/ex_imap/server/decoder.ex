@@ -365,7 +365,7 @@ defmodule ExImap.Server.Decoder do
   @spec date_time([token()]) :: {:ok, DateTime.t(), [token()]} | {:error, binary()}
   def date_time(tokens) do
     with {:ok, value, rest} <- string(tokens) do
-      case ExImap.Dates.parse_date_time(value) do
+      case ExImap.Dates.parse_date_time(value, :keep_offset) do
         nil -> {:error, "expected date-time"}
         dt -> {:ok, dt, rest}
       end

@@ -70,7 +70,7 @@ defmodule ExImap.ElixirServer do
     server
   end
 
-  defp tls_options do
+  def tls_options do
     cert = [digest: :sha256, key: {:namedCurve, :secp256r1}]
     chain = %{root: cert, intermediates: [], peer: cert}
 

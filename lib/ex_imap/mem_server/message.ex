@@ -112,7 +112,7 @@ defmodule ExImap.MemServer.Message do
   defp sent_match?(_header, %{sent_since: nil, sent_before: nil}), do: true
 
   defp sent_match?(header, c) do
-    case Dates.parse_rfc5322(MIME.header_get(header, "Date")) do
+    case Dates.parse_rfc5322(MIME.header_get(header, "Date"), :keep_offset) do
       nil -> false
       date -> date_match?(date, c.sent_since, c.sent_before)
     end

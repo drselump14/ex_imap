@@ -7,22 +7,11 @@ Last updated 2026-12-22. Run `mix precommit` before and after changes.
 
 ## Next
 
-- [ ] Run `git init` and commit. The project has no version control.
 - [ ] Try `ExImap.Client` against a real mail server. So far it has only been
       tested against go-imap's in-memory server, `ExImap.Server` and a scripted fake.
 
 ## Server
 
-- [ ] Keep the original time zone in INTERNALDATE and ENVELOPE dates. We convert to
-      UTC (`ExImap.Dates`), go-imap does not. SEARCH SINCE, BEFORE and ON
-      therefore compare UTC dates, which can be a day off near midnight.
-- [ ] Refuse STORE, EXPUNGE and MOVE in a mailbox opened with EXAMINE. go-imap has
-      the same gap ("TODO: forbid write commands in read-only mode").
-- [ ] Test STARTTLS when the client sends its TLS handshake together with the
-      command (`Conn.upgrade_tls_with_buffer/4`). No test covers it.
-- [ ] Test a custom SASL backend (`authenticate/2`) and UNAUTHENTICATE.
-      `MemServer` has neither, so that code has never run.
-- [ ] Remove `Conn.serve/2`, which nothing calls.
 - [ ] `conn.ex` has over 3000 lines. Split it by command group, as upstream does.
 
 ## Client, beyond go-imap
@@ -44,3 +33,5 @@ Last updated 2026-12-22. Run `mix precommit` before and after changes.
 - The integration tests now run against both servers, and
   `server_wire_test.exs` compares raw responses.
 - Client: `:searchres` as a message set. Added the `mix precommit` alias.
+- Server: dates keep their time zone, EXAMINE is read-only, and SASL backends,
+  UNAUTHENTICATE and pipelined STARTTLS have tests.

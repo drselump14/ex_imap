@@ -87,26 +87,6 @@ defmodule ExImap.Server.Conn do
     end
   end
 
-  @doc false
-  def serve(server, raw_sock) do
-    transport = Map.get(server, :transport, :gen_tcp)
-    tls_opts = Map.get(server, :tls)
-
-    if transport == :ssl do
-      handshake_timeout = Map.get(server, :handshake_timeout, 5_000)
-
-      case :ssl.handshake(raw_sock, tls_opts || [], handshake_timeout) do
-        {:ok, ssl_sock} ->
-          run_connection(server, :ssl, ssl_sock)
-
-        {:error, _reason} ->
-          close_raw(:gen_tcp, raw_sock)
-      end
-    else
-      run_connection(server, :gen_tcp, raw_sock)
-    end
-  end
-
   defp run_connection(server, transport, sock) do
     conn = %__MODULE__{
       server: server,
@@ -1009,6 +989,15 @@ defmodule ExImap.Server.Conn do
     {:error, client_bug("This command is only valid in the #{name} state")}
   end
 
+  # State check for commands that change the selected mailbox.
+  defp check_writable(conn) do
+    with {:ok, conn} <- check_state(conn, :selected) do
+      if conn.read_only,
+        do: {:error, %Error{type: :no, code: "READ-ONLY", text: "Mailbox is read-only"}},
+        else: {:ok, conn}
+    end
+  end
+
   defp dispatch_session(conn, fun, args) do
     Session.dispatch(conn.session, fun, args)
   end
@@ -1301,8 +1290,9 @@ defmodule ExImap.Server.Conn do
       {:ok, nil} ->
         finish_custom_auth(conn, tag, mechanism)
 
-      {:ok, new_session} ->
-        finish_custom_auth(%{conn | session: new_session}, tag, mechanism)
+      {:ok, state} ->
+        {:ok, session} = Session.normalize_result(conn.session, {:ok, state})
+        finish_custom_auth(%{conn | session: session}, tag, mechanism)
 
       :ok ->
         finish_custom_auth(conn, tag, mechanism)
@@ -2286,7 +2276,7 @@ defmodule ExImap.Server.Conn do
         end
 
       value ->
-        case ExImap.Dates.parse_date_time(value) do
+        case ExImap.Dates.parse_date_time(value, :keep_offset) do
           nil -> {:ok, nil, tokens}
           time -> {:ok, time, rest}
         end
@@ -2837,7 +2827,7 @@ defmodule ExImap.Server.Conn do
          {:ok, item_string} <- token_to_string_result(item_token, "expected STORE item"),
          {:ok, flags, []} <- parse_store_flags(rest),
          {:ok, store_flags} <- parse_store_item(item_string, flags),
-         {:ok, conn} <- check_state(conn, :selected) do
+         {:ok, conn} <- check_writable(conn) do
       num_set = %NumSet{kind: kind, set: set}
 
       writer = %FetchWriter{
@@ -2958,7 +2948,7 @@ defmodule ExImap.Server.Conn do
   defp handle_move(args, conn, kind) do
     with {:ok, set, rest} <- Decoder.num_set(args),
          {:ok, dest, []} <- decode_mailbox_arg(rest, conn, "expected destination mailbox"),
-         {:ok, conn} <- check_state(conn, :selected) do
+         {:ok, conn} <- check_writable(conn) do
       if session_export?(conn.session, :move, 4) do
         num_set = %NumSet{kind: kind, set: set}
         writer = %MoveWriter{sink: sink(conn)}
@@ -3411,7 +3401,7 @@ defmodule ExImap.Server.Conn do
   # --- EXPUNGE ---------------------------------------------------------------
 
   defp handle_expunge(conn, uid_set) do
-    with {:ok, conn} <- check_state(conn, :selected) do
+    with {:ok, conn} <- check_writable(conn) do
       writer = %ExpungeWriter{sink: sink(conn)}
 
       case dispatch_session(conn, :expunge, [writer, uid_set]) do

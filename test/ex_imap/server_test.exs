@@ -4,7 +4,7 @@ defmodule ExImap.ServerTest do
 
   doctest ExImap.Server, only: [match_list?: 4]
 
-  alias ExImap.{ElixirServer, Server}
+  alias ExImap.{ElixirServer, MemServer, Server}
   alias ExImap.Server.{MailboxTracker, Message, SessionTracker}
 
   defp start(opts \\ []) do
@@ -145,6 +145,135 @@ defmodule ExImap.ServerTest do
     command(sock, "EXAMINE INBOX")
     command(sock, "FETCH 1 BODY[]")
     assert ["* 1 FETCH (UID 1 FLAGS ())\r\n", _] = command(sock, "FETCH 1 FLAGS")
+  end
+
+  test "a mailbox opened with EXAMINE cannot be changed" do
+    sock = login(start())
+    append(sock, "INBOX", "Subject: a\r\n\r\na")
+    command(sock, "EXAMINE INBOX")
+
+    for line <- ["STORE 1 FLAGS (\\Deleted)", "EXPUNGE", "UID EXPUNGE 1", "MOVE 1 Archive"],
+        do: assert(["a NO [READ-ONLY] " <> _] = command(sock, line))
+
+    assert ["a OK [COPYUID " <> _] = command(sock, "COPY 1 Archive")
+    command(sock, "SELECT INBOX")
+    assert ["* 1 FETCH " <> _, "a OK" <> _] = command(sock, "STORE 1 FLAGS (\\Seen)")
+  end
+
+  test "dates keep their time zone, and searches ignore it" do
+    sock = login(start())
+    data = "Date: Mon, 02 Dec 2024 01:00:00 +0900\r\n\r\na"
+
+    command(
+      sock,
+      ~s(APPEND INBOX "02-Dec-2024 23:30:00 -0500" {#{byte_size(data)}+}\r\n#{data})
+    )
+
+    command(sock, "SELECT INBOX")
+    assert [fetch, _] = command(sock, "FETCH 1 (INTERNALDATE ENVELOPE)")
+    assert fetch =~ ~s(INTERNALDATE "02-Dec-2024 23:30:00 -0500")
+    assert fetch =~ ~s(ENVELOPE ("Mon, 02 Dec 2024 01:00:00 +0900")
+    assert ["* SEARCH 1\r\n", _] = command(sock, "SEARCH ON 2-Dec-2024 SENTON 2-Dec-2024")
+  end
+
+  describe "optional session callbacks" do
+    setup do
+      mem = ElixirServer.backend()
+
+      server =
+        ElixirServer.server(mem,
+          caps: ["IMAP4rev1", "UNAUTHENTICATE"],
+          new_session: fn _conn -> {:ok, {ExImap.SASLSession, MemServer.new_session(mem)}} end
+        )
+
+      on_exit(fn -> Server.close(server) end)
+      {:ok, server: server}
+    end
+
+    test "SASL mechanism with several steps, then UNAUTHENTICATE", %{server: server} do
+      {:ok, sock} =
+        :gen_tcp.connect({127, 0, 0, 1}, Server.port(server), [
+          :binary,
+          active: false,
+          packet: :line
+        ])
+
+      assert recv(sock) =~ "AUTH=X-ASK"
+      send_line(sock, "a AUTHENTICATE X-ASK")
+      assert recv(sock) == "+ #{Base.encode64("user")}\r\n"
+      send_line(sock, Base.encode64("user"))
+      assert recv(sock) == "+ #{Base.encode64("password for user")}\r\n"
+      send_line(sock, Base.encode64("pass"))
+      assert "a OK [CAPABILITY " <> caps = recv(sock)
+      assert caps =~ "APPENDLIMIT=6000"
+      assert caps =~ "UNAUTHENTICATE"
+
+      command(sock, "SELECT INBOX")
+      assert ["a OK " <> _] = command(sock, "UNAUTHENTICATE")
+      assert ["a BAD " <> _] = command(sock, "SELECT INBOX")
+
+      send_line(sock, "a AUTHENTICATE X-ASK #{Base.encode64("user")}")
+      assert "+ " <> _ = recv(sock)
+      send_line(sock, "*")
+      assert "a BAD AUTHENTICATE cancelled\r\n" = recv(sock)
+
+      send_line(sock, "a AUTHENTICATE X-ASK #{Base.encode64("user")}")
+      assert "+ " <> _ = recv(sock)
+      send_line(sock, Base.encode64("wrong"))
+      assert "a NO [AUTHENTICATIONFAILED] " <> _ = recv(sock)
+      assert ["a NO " <> _] = command(sock, "AUTHENTICATE PLAIN")
+      assert ["a OK " <> _] = command(sock, "LOGIN user pass")
+    end
+
+    test "append_limit/0 is enforced before the data is sent", %{server: server} do
+      sock = login(server)
+      send_line(sock, "a APPEND INBOX {6001}")
+      assert "a NO [TOOBIG] Literals are limited to 6000 bytes" <> _ = recv(sock)
+      assert ["a OK [APPENDUID " <> _] = append(sock, "INBOX", "x\r\n")
+    end
+  end
+
+  test "STARTTLS with the TLS handshake in the same packet" do
+    server = start(tls: ElixirServer.tls_options())
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listener)
+
+    # A proxy puts the command in front of the client's first TLS record and
+    # takes the server's plain-text answer out.
+    start_supervised!(
+      {Task,
+       fn ->
+         {:ok, client} = :gen_tcp.accept(listener)
+
+         {:ok, remote} =
+           :gen_tcp.connect({127, 0, 0, 1}, Server.port(server), [:binary, active: false])
+
+         {:ok, "* OK " <> _} = :gen_tcp.recv(remote, 0)
+         {:ok, hello} = :gen_tcp.recv(client, 0)
+         :ok = :gen_tcp.send(remote, ["a STARTTLS\r\n", hello])
+         {:ok, "a OK " <> answer} = :gen_tcp.recv(remote, 0)
+         [_, tls] = String.split(answer, "\r\n", parts: 2)
+         :ok = :gen_tcp.send(client, tls)
+         for sock <- [client, remote], do: :inet.setopts(sock, active: true)
+         relay(client, remote)
+       end}
+    )
+
+    {:ok, sock} =
+      :ssl.connect({127, 0, 0, 1}, port, [:binary, active: false, verify: :verify_none], 5_000)
+
+    :ok = :ssl.send(sock, "a LOGIN user pass\r\n")
+    assert {:ok, "a OK " <> _} = :ssl.recv(sock, 0, 2_000)
+    :ok = :ssl.send(sock, "a LOGOUT\r\n")
+    assert {:ok, "* BYE " <> _} = :ssl.recv(sock, 0, 2_000)
+  end
+
+  defp relay(client, remote) do
+    receive do
+      {:tcp, ^client, data} -> :gen_tcp.send(remote, data) && relay(client, remote)
+      {:tcp, ^remote, data} -> :gen_tcp.send(client, data) && relay(client, remote)
+      {:tcp_closed, _} -> :ok
+    end
   end
 
   # go-imap v2.0.0-beta.9 also sends an EXPUNGE for the number after the

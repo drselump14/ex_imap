@@ -141,7 +141,19 @@ defmodule ExImap.Server.Session do
   @callback move(state(), writer :: MoveWriter.t(), num_set :: NumSet.t(), dest :: String.t()) ::
               {:ok, state()} | :ok | {:error, term()}
 
+  @doc "SASL mechanisms to advertise. Without this callback only PLAIN is offered, using `login/3`."
   @callback authenticate_mechanisms() :: [String.t()]
+
+  @doc """
+  Starts a SASL exchange. The returned step function is called with the
+  client's response (`nil` if it sent no initial response) and returns
+
+    * `{:continue, challenge}` or `{:continue, challenge, next_step}`
+    * `{:ok, state}` with the session state of the authenticated user, or `:ok`
+    * `{:error, reason}`
+
+  A `{module, state}` pair works too; it is called as `module.next(state, response)`.
+  """
   @callback authenticate(state(), mechanism :: String.t()) ::
               {:ok, state(), term()} | {:error, term()}
   @callback unauthenticate(state()) :: {:ok, state()} | :ok | {:error, term()}

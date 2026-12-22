@@ -27,7 +27,7 @@ defmodule ExImap.Server.Message do
     subject = MIME.header_get(header, "Subject")
 
     %Envelope{
-      date: Dates.parse_rfc5322(date_raw),
+      date: Dates.parse_rfc5322(date_raw, :keep_offset),
       date_raw: date_raw,
       subject: MIME.decode_words(subject),
       from: parse_address_list(MIME.header_get(header, "From")),

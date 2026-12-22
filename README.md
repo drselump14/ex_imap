@@ -135,8 +135,7 @@ Differences from go-imap's server:
 * FETCH does not set `\Seen` in a mailbox opened with EXAMINE.
 * APPEND before login is limited to 4096 bytes, and a refused non-synchronising
   literal ends the connection.
-* INTERNALDATE and ENVELOPE dates are written in UTC. go-imap keeps the original
-  time zone.
+* STORE, EXPUNGE and MOVE are refused in a mailbox opened with EXAMINE.
 
 ## Architecture
 

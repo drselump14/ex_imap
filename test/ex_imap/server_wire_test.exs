@@ -11,7 +11,7 @@ defmodule ExImap.ServerWireTest do
              To: undisclosed <b@example.com>
              Cc: c@example.com
              Subject: =?utf-8?q?Gr=C3=BC=C3=9Fe?= aus Berlin
-             Date: Mon, 02 Dec 2024 10:00:00 +0000
+             Date: Mon, 02 Dec 2024 10:00:00 +0900
              Message-ID: <m1@example.com>
              In-Reply-To: <a@example.com> <b@example.com>
              Content-Type: multipart/mixed; boundary="xyz"
@@ -175,7 +175,7 @@ defmodule ExImap.ServerWireTest do
       s,
       in_box([
         append("box", @multipart, ~s|(\\Flagged custom) "02-Dec-2024 10:00:00 +0000" |),
-        append("box", @plain, ~s("03-Dec-2024 10:00:00 +0000" )),
+        append("box", @plain, ~s("03-Dec-2024 10:00:00 -0330" )),
         append("nope", @plain),
         "EXAMINE box",
         "SELECT box",

@@ -92,7 +92,7 @@ defmodule ExImap.Server.Wire do
 
   @spec date_time(DateTime.t() | NaiveDateTime.t() | nil) :: iodata()
   def date_time(nil), do: "NIL"
-  def date_time(value), do: string(Dates.format_date_time(value))
+  def date_time(value), do: string(Dates.format_date_time_with_offset(value))
 
   @spec date(DateTime.t() | NaiveDateTime.t() | Date.t()) :: binary()
   def date(value), do: Dates.format_date(value)
@@ -149,19 +149,15 @@ defmodule ExImap.Server.Wire do
     ]
   end
 
-  defp format_envelope_date(%DateTime{} = dt) do
-    dt = DateTime.shift_zone!(dt, "Etc/UTC")
-    format_envelope_date(DateTime.to_naive(dt))
-  end
-
-  defp format_envelope_date(%NaiveDateTime{} = dt) do
+  defp format_envelope_date(dt) do
     days = ~w(Mon Tue Wed Thu Fri Sat Sun)
     months = ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
-    day = Enum.at(days, Date.day_of_week(NaiveDateTime.to_date(dt)) - 1)
+    day = Enum.at(days, Date.day_of_week(dt) - 1)
     month = Enum.at(months, dt.month - 1)
     pad = &String.pad_leading(Integer.to_string(&1), 2, "0")
 
-    "#{day}, #{pad.(dt.day)} #{month} #{dt.year} #{pad.(dt.hour)}:#{pad.(dt.minute)}:#{pad.(dt.second)} +0000"
+    "#{day}, #{pad.(dt.day)} #{month} #{dt.year} " <>
+      "#{pad.(dt.hour)}:#{pad.(dt.minute)}:#{pad.(dt.second)} #{Dates.offset(dt)}"
   end
 
   defp encoded_words(nil), do: "NIL"
