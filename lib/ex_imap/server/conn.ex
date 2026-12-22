@@ -21,6 +21,7 @@ defmodule ExImap.Server.Conn do
     FetchWriter,
     GreetingData,
     ListOptions,
+    ListParser,
     ListWriter,
     MoveWriter,
     NumSet,
@@ -28,7 +29,6 @@ defmodule ExImap.Server.Conn do
     SearchParser,
     SelectOptions,
     Session,
-    StatusOptions,
     StoreFlags,
     StoreOptions,
     UpdateWriter,
@@ -1566,18 +1566,9 @@ defmodule ExImap.Server.Conn do
     end
   end
 
-  defp take_string([token | rest], message) do
-    case token_string(token) do
-      nil -> {:error, message}
-      value -> {:ok, value, rest}
-    end
-  end
-
-  defp take_string([], message), do: {:error, message}
-
   defp handle_status(args, conn) do
     with {:ok, mailbox, [item_list]} <- decode_mailbox_arg(args, conn, "expected mailbox"),
-         {:ok, options} <- parse_status_items_list(item_list),
+         {:ok, options} <- ListParser.parse_status_items(item_list),
          :ok <- check_status_recent_allowed(options, conn),
          {:ok, conn} <- check_state(conn, :authenticated) do
       case dispatch_session(conn, :status, [mailbox, options]) do
@@ -1608,57 +1599,10 @@ defmodule ExImap.Server.Conn do
     end
   end
 
-  defp parse_status_items_list(list) when is_list(list) do
-    parse_status_items(list, %StatusOptions{})
-  end
-
-  defp parse_status_items_list(_), do: {:error, syntax("expected STATUS data item list")}
-
-  defp parse_status_items([], options), do: {:ok, options}
-
-  defp parse_status_items([token | rest], options) do
-    case token_string(token) do
-      nil ->
-        {:error, syntax("expected STATUS data item")}
-
-      name ->
-        case status_item(String.upcase(name), options) do
-          {:ok, options} -> parse_status_items(rest, options)
-          {:error, _} = error -> error
-        end
-    end
-  end
-
-  defp status_item("MESSAGES", options), do: {:ok, %{options | num_messages: true}}
-  defp status_item("UIDNEXT", options), do: {:ok, %{options | uid_next: true}}
-  defp status_item("UIDVALIDITY", options), do: {:ok, %{options | uid_validity: true}}
-  defp status_item("UNSEEN", options), do: {:ok, %{options | num_unseen: true}}
-  defp status_item("DELETED", options), do: {:ok, %{options | num_deleted: true}}
-  defp status_item("SIZE", options), do: {:ok, %{options | size: true}}
-  defp status_item("APPENDLIMIT", options), do: {:ok, %{options | append_limit: true}}
-  defp status_item("DELETED-STORAGE", options), do: {:ok, %{options | deleted_storage: true}}
-  defp status_item("RECENT", options), do: {:ok, %{options | num_recent: true}}
-
-  defp status_item(_name, _options),
-    do: {:error, %Error{type: :bad, text: "Unknown STATUS data item"}}
-
-  defp decode_mailbox_arg_soft([token | rest]) do
-    case token_string(token) do
-      nil -> {:error, "expected mailbox"}
-      value -> {:ok, value, rest}
-    end
-  end
-
-  defp decode_mailbox_arg_soft([]), do: {:error, "expected mailbox"}
-
   defp handle_list(args, conn) do
-    with {:ok, options, rest} <- parse_list_select_opts(args),
-         {:ok, ref_token, rest} <- decode_mailbox_arg_soft(rest),
-         {:ok, patterns, rest} <- parse_list_patterns(rest),
-         {:ok, options} <- parse_list_return(rest, options),
-         :ok <- validate_list_options(options),
+    with {:ok, options, ref, patterns} <- ListParser.parse(args),
          {:ok, conn} <- check_state(conn, :authenticated) do
-      ref = Wire.decode_mailbox(ref_token, utf8?(conn))
+      ref = Wire.decode_mailbox(ref, utf8?(conn))
       patterns = Enum.map(patterns, &Wire.decode_mailbox(&1, utf8?(conn)))
       writer = %ListWriter{sink: sink(conn), options: options, utf8?: utf8?(conn)}
 
@@ -1672,161 +1616,11 @@ defmodule ExImap.Server.Conn do
     end
   end
 
-  defp parse_list_select_opts([first | rest]) when is_list(first) do
-    with {:ok, options} <- apply_select_options(first, %ListOptions{}) do
-      {:ok, options, rest}
-    end
-  end
-
-  defp parse_list_select_opts(args), do: {:ok, %ListOptions{}, args}
-
-  defp apply_select_options([], options), do: {:ok, options}
-
-  defp apply_select_options([token | rest], options) do
-    case token_string(token) do
-      nil ->
-        {:error, syntax("expected list-select-opt")}
-
-      value ->
-        case String.upcase(value) do
-          "SUBSCRIBED" ->
-            apply_select_options(rest, %{options | select_subscribed: true})
-
-          "REMOTE" ->
-            apply_select_options(rest, %{options | select_remote: true})
-
-          "RECURSIVEMATCH" ->
-            apply_select_options(rest, %{options | select_recursive_match: true})
-
-          "SPECIAL-USE" ->
-            apply_select_options(rest, %{options | select_special_use: true})
-
-          _ ->
-            {:error, %Error{type: :bad, code: :clientbug, text: "Unknown LIST select option"}}
-        end
-    end
-  end
-
-  defp parse_list_patterns([list | rest]) when is_list(list) do
-    patterns =
-      Enum.reduce_while(list, {:ok, []}, fn token, {:ok, acc} ->
-        case token_string(token) do
-          nil -> {:halt, {:error, syntax("expected list pattern")}}
-          "" -> {:cont, {:ok, acc}}
-          value -> {:cont, {:ok, acc ++ [value]}}
-        end
-      end)
-
-    case patterns do
-      {:ok, []} ->
-        {:error,
-         %Error{
-           type: :bad,
-           code: :clientbug,
-           text: "LIST-EXTENDED requires a non-empty parenthesized pattern list"
-         }}
-
-      {:ok, list_patterns} ->
-        {:ok, list_patterns, rest}
-
-      {:error, _} = error ->
-        error
-    end
-  end
-
-  defp parse_list_patterns([token | rest]) do
-    case token_string(token) do
-      nil ->
-        {:error, syntax("expected list pattern")}
-
-      "" ->
-        {:ok, [], rest}
-
-      value ->
-        {:ok, [value], rest}
-    end
-  end
-
-  defp parse_list_patterns([]), do: {:error, syntax("expected list pattern")}
-
-  defp parse_list_return([], options), do: {:ok, options}
-
-  defp parse_list_return([keyword_token, list_token | rest], options) when is_list(list_token) do
-    case token_string(keyword_token) do
-      nil ->
-        {:error, syntax("expected RETURN")}
-
-      keyword ->
-        if String.upcase(keyword) != "RETURN" do
-          {:error, syntax("expected RETURN")}
-        else
-          with {:ok, options} <- apply_return_options(list_token, options) do
-            if rest == [] do
-              {:ok, options}
-            else
-              {:error, syntax("unexpected arguments")}
-            end
-          end
-        end
-    end
-  end
-
-  defp parse_list_return(_rest, _options),
-    do: {:error, syntax("in list-return-opts: expected RETURN list")}
-
-  defp apply_return_options([], options), do: {:ok, options}
-
-  defp apply_return_options([token | rest], options) do
-    case token_string(token) do
-      nil ->
-        {:error, syntax("in list-return-opts: expected return option")}
-
-      value ->
-        case String.upcase(value) do
-          "SUBSCRIBED" ->
-            apply_return_options(rest, %{options | return_subscribed: true})
-
-          "CHILDREN" ->
-            apply_return_options(rest, %{options | return_children: true})
-
-          "SPECIAL-USE" ->
-            apply_return_options(rest, %{options | return_special_use: true})
-
-          "STATUS" ->
-            case rest do
-              [status_list | tail] when is_list(status_list) ->
-                with {:ok, status_options} <- parse_status_items_list(status_list) do
-                  apply_return_options(tail, %{options | return_status: status_options})
-                end
-
-              _ ->
-                {:error, syntax("in list-return-opts: expected STATUS data item list")}
-            end
-
-          _ ->
-            {:error, %Error{type: :bad, code: :clientbug, text: "Unknown LIST RETURN options"}}
-        end
-    end
-  end
-
-  defp validate_list_options(options) do
-    if options.select_recursive_match and not options.select_subscribed do
-      {:error,
-       %Error{
-         type: :bad,
-         code: :clientbug,
-         text: "The LIST RECURSIVEMATCH select option requires SUBSCRIBED"
-       }}
-    else
-      :ok
-    end
-  end
-
   defp handle_lsub(args, conn) do
-    with {:ok, ref_token, rest} <- decode_mailbox_arg_soft(args),
-         {:ok, pattern_token, []} <- decode_mailbox_arg_soft(rest),
+    with {:ok, ref, rest} <- take_string(args, "expected mailbox"),
+         {:ok, pattern_token, []} <- take_string(rest, "expected mailbox"),
          {:ok, conn} <- check_state(conn, :authenticated) do
-      ref = Wire.decode_mailbox(ref_token, utf8?(conn))
+      ref = Wire.decode_mailbox(ref, utf8?(conn))
       pattern = Wire.decode_mailbox(pattern_token, utf8?(conn))
 
       options = %ListOptions{select_subscribed: true, select_recursive_match: true}

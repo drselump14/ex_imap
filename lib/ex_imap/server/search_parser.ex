@@ -194,14 +194,14 @@ defmodule ExImap.Server.SearchParser do
         end
 
       key in ["BCC", "CC", "FROM", "SUBJECT", "TO"] ->
-        with {:ok, value, tail} <- take_search_string(rest) do
+        with {:ok, value, tail} <- take_string(rest, "expected string") do
           header_entry = %{key: search_header_key(key), value: value}
           {:ok, %{criteria | header: criteria.header ++ [header_entry]}, tail}
         end
 
       key == "HEADER" ->
-        with {:ok, header_key, rest1} <- take_search_string(rest),
-             {:ok, value, tail} <- take_search_string(rest1) do
+        with {:ok, header_key, rest1} <- take_string(rest, "expected string"),
+             {:ok, value, tail} <- take_string(rest1, "expected string") do
           header_entry = %{key: header_key, value: value}
           {:ok, %{criteria | header: criteria.header ++ [header_entry]}, tail}
         end
@@ -215,12 +215,12 @@ defmodule ExImap.Server.SearchParser do
         end
 
       key == "BODY" ->
-        with {:ok, value, tail} <- take_search_string(rest) do
+        with {:ok, value, tail} <- take_string(rest, "expected string") do
           {:ok, %{criteria | body: criteria.body ++ [value]}, tail}
         end
 
       key == "TEXT" ->
-        with {:ok, value, tail} <- take_search_string(rest) do
+        with {:ok, value, tail} <- take_string(rest, "expected string") do
           {:ok, %{criteria | text: criteria.text ++ [value]}, tail}
         end
 
@@ -270,15 +270,6 @@ defmodule ExImap.Server.SearchParser do
   end
 
   defp search_num_set([], message), do: {:error, message}
-
-  defp take_search_string([token | rest]) do
-    case token_string(token) do
-      nil -> {:error, "expected string"}
-      value -> {:ok, value, rest}
-    end
-  end
-
-  defp take_search_string([]), do: {:error, "expected string"}
 
   defp search_flag(key) do
     base = key |> String.downcase() |> String.capitalize()

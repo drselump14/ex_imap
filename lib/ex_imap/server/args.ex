@@ -26,4 +26,13 @@ defmodule ExImap.Server.Args do
       value -> {:ok, value}
     end
   end
+
+  def take_string([token | rest], message) do
+    case token_string(token) do
+      nil -> {:error, message}
+      value -> {:ok, value, rest}
+    end
+  end
+
+  def take_string([], message), do: {:error, message}
 end
