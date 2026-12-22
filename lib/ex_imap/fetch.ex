@@ -26,7 +26,7 @@ defmodule ExImap.Fetch do
   Results land in `ExImap.Message.body/1` keyed by `section_key/1`.
   """
 
-  alias ExImap.{Address, Dates, Envelope, Message, MimeWords}
+  alias ExImap.{Address, Dates, Envelope, Message, MimeParams, MimeWords}
   alias ExImap.BodyStructure.{MultiPart, SinglePart}
   import ExImap.Parser, only: [str: 1, int!: 1]
 
@@ -343,7 +343,8 @@ defmodule ExImap.Fetch do
     l
     |> Enum.chunk_every(2)
     |> Enum.filter(&match?([_, _], &1))
-    |> Map.new(fn [k, v] -> {down(str(k)), str_or_nil(v)} end)
+    |> Enum.map(fn [k, v] -> {str(k), str_or_nil(v)} end)
+    |> MimeParams.decode()
   end
 
   defp params(_), do: %{}

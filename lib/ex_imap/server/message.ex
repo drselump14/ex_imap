@@ -311,6 +311,10 @@ defmodule ExImap.Server.Message do
       c == ?" ->
         split_addresses(rest, not quoted, false, angle, current <> <<c>>, acc)
 
+      c == ?( and not quoted ->
+        {comment, rest} = take_comment(rest, 1, "(")
+        split_addresses(rest, quoted, false, angle, current <> comment, acc)
+
       c == ?< and not quoted ->
         split_addresses(rest, quoted, false, angle + 1, current <> <<c>>, acc)
 
@@ -320,39 +324,58 @@ defmodule ExImap.Server.Message do
       c == ?, and not quoted and angle == 0 ->
         split_addresses(rest, quoted, false, angle, "", [current | acc])
 
+      # A group: "name: address, address;". Its name is dropped.
+      c == ?: and not quoted and angle == 0 and not String.contains?(current, "@") ->
+        split_addresses(rest, quoted, false, angle, "", acc)
+
+      c == ?; and not quoted and angle == 0 ->
+        split_addresses(rest, quoted, false, angle, "", [current | acc])
+
       true ->
         split_addresses(rest, quoted, escaped, angle, current <> <<c>>, acc)
     end
   end
 
-  defp parse_address(raw) do
-    token = strip_comments(raw) |> String.trim()
+  defp take_comment(<<?\\, c, rest::binary>>, depth, acc),
+    do: take_comment(rest, depth, <<acc::binary, ?\\, c>>)
 
-    if token == "" do
-      []
-    else
-      case :binary.match(token, "<") do
-        {start, 1} ->
-          name = token |> binary_part(0, start) |> String.trim() |> unquote_display()
-          rest = binary_part(token, start + 1, byte_size(token) - start - 1)
-
-          case :binary.match(rest, ">") do
-            {finish, 1} -> address_from(token, name, binary_part(rest, 0, finish))
-            :nomatch -> []
-          end
-
-        :nomatch ->
-          address_from(token, "", token)
+  defp take_comment(<<c, rest::binary>>, depth, acc) do
+    depth =
+      case c do
+        ?( -> depth + 1
+        ?) -> depth - 1
+        _ -> depth
       end
+
+    acc = <<acc::binary, c>>
+    if depth == 0, do: {acc, rest}, else: take_comment(rest, depth, acc)
+  end
+
+  defp take_comment(<<>>, _depth, acc), do: {acc, ""}
+
+  defp parse_address(raw) do
+    text = strip_comments(raw)
+
+    case Regex.run(~r/\A(.*)<([^<>]*)>[^<>]*\z/s, text) do
+      [_, name, address] -> address_from(name |> String.trim() |> unquote_display(), address)
+      nil -> address_from(trailing_comment(raw), text)
     end
   end
 
-  defp address_from(_token, name, addr) do
-    case String.split(String.trim(addr), "@", parts: 2) do
-      [mailbox, host] when mailbox != "" and host != "" ->
-        [%Address{name: MIME.decode_words(name), mailbox: mailbox, host: host}]
+  # Old mail software writes the name as a comment: "bob@example.com (Bob)".
+  defp trailing_comment(raw) do
+    case Regex.run(~r/\(([^()]*)\)\s*\z/, raw) do
+      [_, comment] -> String.trim(comment)
+      nil -> ""
+    end
+  end
 
-      _ ->
+  defp address_from(name, address) do
+    case Regex.run(~r/\A(.+)@([^@]+)\z/s, String.trim(address)) do
+      [_, mailbox, host] ->
+        [%Address{name: MIME.decode_words(name), mailbox: unquote_display(mailbox), host: host}]
+
+      nil ->
         []
     end
   end
@@ -375,6 +398,11 @@ defmodule ExImap.Server.Message do
 
   defp strip_comments(<<c, rest::binary>>, quoted, depth, acc) do
     cond do
+      c == ?\\ and rest != "" ->
+        <<escaped, rest::binary>> = rest
+        kept = if depth == 0, do: <<c, escaped>>, else: ""
+        strip_comments(rest, quoted, depth, acc <> kept)
+
       c == ?" and depth == 0 ->
         strip_comments(rest, not quoted, depth, acc <> <<c>>)
 
@@ -392,27 +420,10 @@ defmodule ExImap.Server.Message do
     end
   end
 
-  defp parse_msg_id(""), do: ""
-
-  defp parse_msg_id(value) do
-    case Regex.run(~r/<([^>]*)>/, value) do
-      [_, id] -> String.trim(id)
-      nil -> value |> String.trim() |> String.trim_leading("<") |> String.trim_trailing(">")
-    end
-  end
-
-  defp parse_msg_id_list(""), do: []
+  # Identifiers without angle brackets are not valid and left out.
+  defp parse_msg_id(value), do: value |> parse_msg_id_list() |> List.first("")
 
   defp parse_msg_id_list(value) do
-    case Regex.scan(~r/<([^>]*)>/, value) do
-      [] ->
-        value
-        |> String.split(~r/\s+/, trim: true)
-        |> Enum.map(&parse_msg_id/1)
-        |> Enum.reject(&(&1 == ""))
-
-      matches ->
-        Enum.map(matches, fn [_, id] -> id end)
-    end
+    for [_, id] <- Regex.scan(~r/<([^<>]*)>/, value), id = String.trim(id), id != "", do: id
   end
 end

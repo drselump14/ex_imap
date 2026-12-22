@@ -4,7 +4,7 @@ defmodule ExImap.Server.MIME do
   # in-memory backend. It keeps the original header field bytes so BODY[HEADER]
   # round-trips, while exposing unfolded field values for MIME/envelope/search.
 
-  alias ExImap.MimeWords
+  alias ExImap.{MimeParams, MimeWords}
 
   @type field :: %{key: binary(), lower: binary(), value: binary(), raw: binary()}
   @type header :: %{raw: binary(), fields: [field()]}
@@ -238,7 +238,8 @@ defmodule ExImap.Server.MIME do
   end
 
   defp parse_params(parts) do
-    Enum.reduce(parts, %{}, fn part, acc ->
+    parts
+    |> Enum.flat_map(fn part ->
       case :binary.match(part, "=") do
         {i, 1} ->
           key = part |> binary_part(0, i) |> String.trim() |> String.downcase()
@@ -249,12 +250,13 @@ defmodule ExImap.Server.MIME do
             |> String.trim()
             |> unquote_param()
 
-          if key == "", do: acc, else: Map.put(acc, key, decode_words(val))
+          if key == "", do: [], else: [{key, decode_words(val)}]
 
         :nomatch ->
-          acc
+          []
       end
     end)
+    |> MimeParams.decode()
   end
 
   defp unquote_param(<<"\"", rest::binary>>) do

@@ -3,8 +3,8 @@ defmodule ExImap.MimeWords do
   Minimal RFC 2047 encoded-word support for ENVELOPE subjects and address
   display names (go-imap uses Go's `mime` package for the same job).
 
-  Decoding supports the `B` and `Q` encodings for the UTF-8, US-ASCII and ISO-8859-1
-  (Latin-1) charsets. Words in other charsets are left as-is. Whitespace
+  Decoding supports the `B` and `Q` encodings for the UTF-8, US-ASCII, ISO-8859-1
+  (Latin-1) and Windows-1252 charsets. Words in other charsets are left as-is. Whitespace
   between adjacent encoded words is dropped, as RFC 2047 requires.
   """
 
@@ -47,6 +47,10 @@ defmodule ExImap.MimeWords do
   defp q_encode(" "), do: "_"
   defp q_encode(<<c>>) when c in ?!..?~ and c not in [?=, ??, ?_], do: <<c>>
   defp q_encode(char), do: for(<<b <- char>>, into: "", do: "=" <> Base.encode16(<<b>>))
+
+  @doc "Converts text in a supported charset to UTF-8."
+  @spec to_utf8(String.t(), binary) :: {:ok, String.t()} | :error
+  def to_utf8(charset, raw), do: charset |> String.downcase() |> convert(raw)
 
   defp classify(part) do
     case Regex.run(@word, part) do
@@ -102,7 +106,17 @@ defmodule ExImap.MimeWords do
     if String.valid?(raw), do: {:ok, raw}, else: :error
   end
 
-  defp convert(cs, raw) when cs in ["iso-8859-1", "latin1", "iso8859-1", "windows-1252"] do
+  # Windows-1252 has printable characters where Latin-1 has control codes.
+  @cp1252 Enum.zip(
+            Enum.concat([[0x80], 0x82..0x8C, [0x8E], 0x91..0x9C, 0x9E..0x9F]),
+            ~c"€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ"
+          )
+          |> Map.new()
+
+  defp convert(cs, raw) when cs in ["windows-1252", "cp1252"],
+    do: {:ok, for(<<c <- raw>>, into: "", do: <<Map.get(@cp1252, c, c)::utf8>>)}
+
+  defp convert(cs, raw) when cs in ["iso-8859-1", "latin1", "iso8859-1"] do
     case :unicode.characters_to_binary(raw, :latin1, :utf8) do
       b when is_binary(b) -> {:ok, b}
       _ -> :error
