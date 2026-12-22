@@ -1,0 +1,3 @@
+%{
+  "tagged_with": {:hex, :tagged_with, "0.2.0", "ff514daa200a98c5ab7453f6a04a3ace7fc8aa088c3603b52367842528a44226", [:mix], [], "hexpm", "3b6895184d4553cd30db119e39c36a64e07328ddbcc8a550c09c61f82d754c95"},
+}

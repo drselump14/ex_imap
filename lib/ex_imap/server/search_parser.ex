@@ -3,6 +3,7 @@ defmodule ExImap.Server.SearchParser do
   # Parses the arguments of a SEARCH command.
 
   import ExImap.Server.Args
+  import TaggedWith
 
   alias ExImap.Error
   alias ExImap.Server.{Decoder, SearchCriteria, SearchOptions}
@@ -22,29 +23,17 @@ defmodule ExImap.Server.SearchParser do
     end
   end
 
-  defp parse_search_return([token | rest]) do
-    case token_string(token) do
-      nil ->
-        {:ok, %SearchOptions{}, false, [token | rest]}
-
-      value ->
-        if String.upcase(value) == "RETURN" do
-          case rest do
-            [list | tail] when is_list(list) ->
-              with {:ok, options} <- apply_search_return_options(list, %SearchOptions{}) do
-                if tail == [] do
-                  {:error, "in search-return-opts: expected search key"}
-                else
-                  {:ok, options, true, tail}
-                end
-              end
-
-            _ ->
-              {:error, "in search-return-opts: expected list"}
-          end
-        else
-          {:ok, %SearchOptions{}, false, [token | rest]}
-        end
+  defp parse_search_return([token | rest] = args) do
+    tagged_with return: "RETURN" <- keyword(token),
+                list: [list | keys] when is_list(list) <- rest,
+                options: {:ok, options} <- apply_search_return_options(list, %SearchOptions{}),
+                keys: [_ | _] <- keys do
+      {:ok, options, true, keys}
+    else
+      {:return, _other_key} -> {:ok, %SearchOptions{}, false, args}
+      {:list, _} -> {:error, "in search-return-opts: expected list"}
+      {:options, error} -> error
+      {:keys, []} -> {:error, "in search-return-opts: expected search key"}
     end
   end
 
@@ -53,58 +42,43 @@ defmodule ExImap.Server.SearchParser do
   defp apply_search_return_options([], options), do: {:ok, options}
 
   defp apply_search_return_options([token | rest], options) do
-    case token_string(token) do
-      nil ->
-        {:error, "in search-return-opts: expected option"}
-
-      value ->
-        case String.upcase(value) do
-          "MIN" -> apply_search_return_options(rest, %{options | return_min: true})
-          "MAX" -> apply_search_return_options(rest, %{options | return_max: true})
-          "ALL" -> apply_search_return_options(rest, %{options | return_all: true})
-          "COUNT" -> apply_search_return_options(rest, %{options | return_count: true})
-          "SAVE" -> apply_search_return_options(rest, %{options | return_save: true})
-          _ -> {:error, client_bug("unknown SEARCH RETURN option")}
-        end
+    case keyword(token) do
+      nil -> {:error, "in search-return-opts: expected option"}
+      "MIN" -> apply_search_return_options(rest, %{options | return_min: true})
+      "MAX" -> apply_search_return_options(rest, %{options | return_max: true})
+      "ALL" -> apply_search_return_options(rest, %{options | return_all: true})
+      "COUNT" -> apply_search_return_options(rest, %{options | return_count: true})
+      "SAVE" -> apply_search_return_options(rest, %{options | return_save: true})
+      _ -> {:error, client_bug("unknown SEARCH RETURN option")}
     end
   end
 
-  defp parse_search_charset([token | rest]) do
-    case token_string(token) do
-      nil ->
-        {:ok, [token | rest]}
+  defp parse_search_charset([token | rest] = args) do
+    tagged_with charset: "CHARSET" <- keyword(token),
+                name: [name | keys] <- rest,
+                supported: name when name in ["US-ASCII", "UTF-8"] <- keyword(name),
+                keys: [_ | _] <- keys do
+      {:ok, keys}
+    else
+      {:charset, _other_key} ->
+        {:ok, args}
 
-      value ->
-        if String.upcase(value) == "CHARSET" do
-          case rest do
-            [charset_token | tail] ->
-              case token_string(charset_token) do
-                nil ->
-                  {:error, "expected search charset"}
+      {:name, []} ->
+        {:error, "expected search charset"}
 
-                charset ->
-                  if String.upcase(charset) in ["US-ASCII", "UTF-8"] do
-                    if tail == [] do
-                      {:error, "expected search key"}
-                    else
-                      {:ok, tail}
-                    end
-                  else
-                    {:error,
-                     %Error{
-                       type: :no,
-                       code: :badcharset,
-                       text: "Only US-ASCII and UTF-8 are supported SEARCH charsets"
-                     }}
-                  end
-              end
+      {:supported, nil} ->
+        {:error, "expected search charset"}
 
-            [] ->
-              {:error, "expected search charset"}
-          end
-        else
-          {:ok, [token | rest]}
-        end
+      {:supported, _name} ->
+        {:error,
+         %Error{
+           type: :no,
+           code: :badcharset,
+           text: "Only US-ASCII and UTF-8 are supported SEARCH charsets"
+         }}
+
+      {:keys, []} ->
+        {:error, "expected search key"}
     end
   end
 
@@ -169,28 +143,11 @@ defmodule ExImap.Server.SearchParser do
         {:ok, %{criteria | not_flag: criteria.not_flag ++ ["\\Recent"]}, rest}
 
       key in ["KEYWORD", "UNKEYWORD"] ->
-        case rest do
-          [flag_token | tail] ->
-            case token_string(flag_token) do
-              nil ->
-                {:error, "expected flag"}
+        field = if key == "KEYWORD", do: :flag, else: :not_flag
 
-              value ->
-                case Decoder.flag([value]) do
-                  {:ok, flag, []} ->
-                    if key == "KEYWORD" do
-                      {:ok, %{criteria | flag: criteria.flag ++ [flag]}, tail}
-                    else
-                      {:ok, %{criteria | not_flag: criteria.not_flag ++ [flag]}, tail}
-                    end
-
-                  {:error, message} ->
-                    {:error, message}
-                end
-            end
-
-          [] ->
-            {:error, "expected flag"}
+        with {:ok, value, tail} <- take_string(rest, "expected flag"),
+             {:ok, flag, []} <- Decoder.flag([value]) do
+          {:ok, Map.update!(criteria, field, &(&1 ++ [flag])), tail}
         end
 
       key in ["BCC", "CC", "FROM", "SUBJECT", "TO"] ->

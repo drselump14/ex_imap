@@ -2,8 +2,9 @@
 
 An IMAP4rev1 / IMAP4rev2 client and server library for Elixir. It is a port of
 [go-imap v2](https://github.com/emersion/go-imap) (`v2.0.0-beta.9`, MIT). It is
-written as idiomatic Elixir, not a line-by-line transliteration. It uses only
-OTP (`:gen_tcp`, `:ssl`) and has no Hex dependencies.
+written as idiomatic Elixir, not a line-by-line transliteration. It uses
+OTP (`:gen_tcp`, `:ssl`) and one small Hex package,
+[tagged_with](https://hex.pm/packages/tagged_with).
 
 ## Usage
 

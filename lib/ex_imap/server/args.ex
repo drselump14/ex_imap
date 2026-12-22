@@ -17,6 +17,11 @@ defmodule ExImap.Server.Args do
   def token_string(nil), do: "NIL"
   def token_string(_), do: nil
 
+  @doc "Like `token_string/1`, in upper case for comparing with keywords."
+  def keyword(token) do
+    with text when is_binary(text) <- token_string(token), do: String.upcase(text)
+  end
+
   def take_token([token | rest], _message), do: {:ok, token, rest}
   def take_token([], message), do: {:error, message}
 

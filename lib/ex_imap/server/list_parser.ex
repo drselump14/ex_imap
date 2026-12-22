@@ -3,6 +3,7 @@ defmodule ExImap.Server.ListParser do
   # Parses the arguments of LIST, and the data items of STATUS.
 
   import ExImap.Server.Args
+  import TaggedWith
 
   alias ExImap.Error
   alias ExImap.Server.{ListOptions, StatusOptions}
@@ -135,23 +136,15 @@ defmodule ExImap.Server.ListParser do
 
   defp parse_list_return([], options), do: {:ok, options}
 
-  defp parse_list_return([keyword_token, list_token | rest], options) when is_list(list_token) do
-    case token_string(keyword_token) do
-      nil ->
-        {:error, syntax("expected RETURN")}
-
-      keyword ->
-        if String.upcase(keyword) != "RETURN" do
-          {:error, syntax("expected RETURN")}
-        else
-          with {:ok, options} <- apply_return_options(list_token, options) do
-            if rest == [] do
-              {:ok, options}
-            else
-              {:error, syntax("unexpected arguments")}
-            end
-          end
-        end
+  defp parse_list_return([keyword, list | rest], options) when is_list(list) do
+    tagged_with keyword: "RETURN" <- keyword(keyword),
+                options: {:ok, options} <- apply_return_options(list, options),
+                rest: [] <- rest do
+      {:ok, options}
+    else
+      {:keyword, _} -> {:error, syntax("expected RETURN")}
+      {:options, error} -> error
+      {:rest, _} -> {:error, syntax("unexpected arguments")}
     end
   end
 
@@ -161,37 +154,35 @@ defmodule ExImap.Server.ListParser do
   defp apply_return_options([], options), do: {:ok, options}
 
   defp apply_return_options([token | rest], options) do
-    case token_string(token) do
+    case keyword(token) do
       nil ->
         {:error, syntax("in list-return-opts: expected return option")}
 
-      value ->
-        case String.upcase(value) do
-          "SUBSCRIBED" ->
-            apply_return_options(rest, %{options | return_subscribed: true})
+      "SUBSCRIBED" ->
+        apply_return_options(rest, %{options | return_subscribed: true})
 
-          "CHILDREN" ->
-            apply_return_options(rest, %{options | return_children: true})
+      "CHILDREN" ->
+        apply_return_options(rest, %{options | return_children: true})
 
-          "SPECIAL-USE" ->
-            apply_return_options(rest, %{options | return_special_use: true})
+      "SPECIAL-USE" ->
+        apply_return_options(rest, %{options | return_special_use: true})
 
-          "STATUS" ->
-            case rest do
-              [status_list | tail] when is_list(status_list) ->
-                with {:ok, status_options} <- parse_status_items(status_list) do
-                  apply_return_options(tail, %{options | return_status: status_options})
-                end
+      "STATUS" ->
+        apply_status_option(rest, options)
 
-              _ ->
-                {:error, syntax("in list-return-opts: expected STATUS data item list")}
-            end
-
-          _ ->
-            {:error, %Error{type: :bad, code: :clientbug, text: "Unknown LIST RETURN options"}}
-        end
+      _ ->
+        {:error, %Error{type: :bad, code: :clientbug, text: "Unknown LIST RETURN options"}}
     end
   end
+
+  defp apply_status_option([list | rest], options) when is_list(list) do
+    with {:ok, status_options} <- parse_status_items(list) do
+      apply_return_options(rest, %{options | return_status: status_options})
+    end
+  end
+
+  defp apply_status_option(_rest, _options),
+    do: {:error, syntax("in list-return-opts: expected STATUS data item list")}
 
   defp validate_list_options(options) do
     if options.select_recursive_match and not options.select_subscribed do

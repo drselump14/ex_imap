@@ -3,6 +3,7 @@ defmodule ExImap.Server.FetchParser do
   # Parses the data items of a FETCH command.
 
   import ExImap.Server.Args
+  import TaggedWith
 
   alias ExImap.Error
 
@@ -40,73 +41,61 @@ defmodule ExImap.Server.FetchParser do
     {:error, "unexpected arguments after FETCH data item list"}
   end
 
-  def parse([token | rest]) do
-    case token_string(token) do
+  def parse([token]) do
+    case keyword(token) do
       nil ->
         {:error, "expected FETCH data item"}
 
-      name ->
-        if rest == [] do
-          case String.upcase(name) do
-            "ALL" ->
-              options = %FetchOptions{
-                flags: true,
-                internal_date: true,
-                rfc822_size: true,
-                envelope: true
-              }
+      "ALL" ->
+        options = %FetchOptions{
+          flags: true,
+          internal_date: true,
+          rfc822_size: true,
+          envelope: true
+        }
 
-              {:ok, options, %{extended: false, non_extended: false, obsolete: %{}}}
+        {:ok, options, %{extended: false, non_extended: false, obsolete: %{}}}
 
-            "FAST" ->
-              options = %FetchOptions{flags: true, internal_date: true, rfc822_size: true}
-              {:ok, options, %{extended: false, non_extended: false, obsolete: %{}}}
+      "FAST" ->
+        options = %FetchOptions{flags: true, internal_date: true, rfc822_size: true}
+        {:ok, options, %{extended: false, non_extended: false, obsolete: %{}}}
 
-            "FULL" ->
-              options = %FetchOptions{
-                flags: true,
-                internal_date: true,
-                rfc822_size: true,
-                envelope: true,
-                body_structure: %FetchItemBodyStructure{extended: false, non_extended: true}
-              }
+      "FULL" ->
+        options = %FetchOptions{
+          flags: true,
+          internal_date: true,
+          rfc822_size: true,
+          envelope: true,
+          body_structure: %FetchItemBodyStructure{extended: false, non_extended: true}
+        }
 
-              {:ok, options, %{extended: false, non_extended: true, obsolete: %{}}}
+        {:ok, options, %{extended: false, non_extended: true, obsolete: %{}}}
 
-            _ ->
-              parse_single_fetch_item(name, %FetchOptions{}, %{
-                extended: false,
-                non_extended: false
-              })
-          end
-        else
-          {:error, "unexpected arguments after FETCH data item"}
-        end
+      _ ->
+        parse_single_fetch_item(token_string(token), %FetchOptions{}, %{
+          extended: false,
+          non_extended: false
+        })
     end
   end
+
+  def parse([_token | _rest]), do: {:error, "unexpected arguments after FETCH data item"}
 
   defp parse_fetch_item_list([], options, writer_options) do
     {:ok, options, Map.put(writer_options, :obsolete, options.obsolete)}
   end
 
   defp parse_fetch_item_list([token | rest], options, writer_options) do
-    case token_string(token) do
-      nil ->
-        {:error, "expected FETCH data item"}
-
-      name ->
-        if String.upcase(name) in ["ALL", "FAST", "FULL"] do
-          {:error,
-           %Error{type: :bad, code: :clientbug, text: "FETCH macros are not allowed in a list"}}
-        else
-          case parse_single_fetch_item(name, options, writer_options) do
-            {:ok, options, writer_options} ->
-              parse_fetch_item_list(rest, options, writer_options)
-
-            {:error, _} = error ->
-              error
-          end
-        end
+    tagged_with name: name when is_binary(name) <- token_string(token),
+                macro: false <- String.upcase(name) in ["ALL", "FAST", "FULL"],
+                item:
+                  {:ok, options, writer_options} <-
+                    parse_single_fetch_item(name, options, writer_options) do
+      parse_fetch_item_list(rest, options, writer_options)
+    else
+      {:name, nil} -> {:error, "expected FETCH data item"}
+      {:macro, true} -> {:error, client_bug("FETCH macros are not allowed in a list")}
+      {:item, error} -> error
     end
   end
 
@@ -420,26 +409,16 @@ defmodule ExImap.Server.FetchParser do
   defp take_digits(bin, acc), do: {acc |> Enum.reverse() |> IO.iodata_to_binary(), bin}
 
   defp parse_header_fields_list(rest, keyword) do
-    offset = byte_size(keyword)
-    tail = binary_part(rest, offset, byte_size(rest) - offset)
-    tail = String.trim_leading(tail)
+    list = rest |> binary_part(byte_size(keyword), byte_size(rest) - byte_size(keyword))
 
-    case tail do
-      <<"(", rest2::binary>> ->
-        case String.split(rest2, ")", parts: 2) do
-          [inside, after_close] ->
-            if String.trim(after_close) == "" do
-              parse_header_field_tokens(inside)
-            else
-              {:error, syntax("unexpected data in HEADER.FIELDS")}
-            end
-
-          _ ->
-            {:error, syntax("expected closing parenthesis in HEADER.FIELDS")}
-        end
-
-      _ ->
-        {:error, syntax("expected header field list")}
+    tagged_with open: "(" <> fields <- String.trim_leading(list),
+                close: [fields, trailing] <- String.split(fields, ")", parts: 2),
+                trailing: "" <- String.trim(trailing) do
+      parse_header_field_tokens(fields)
+    else
+      {:open, _} -> {:error, syntax("expected header field list")}
+      {:close, _} -> {:error, syntax("expected closing parenthesis in HEADER.FIELDS")}
+      {:trailing, _} -> {:error, syntax("unexpected data in HEADER.FIELDS")}
     end
   end
 

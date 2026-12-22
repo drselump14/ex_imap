@@ -9,6 +9,7 @@ defmodule ExImap.Server.Conn do
   """
 
   import ExImap.Server.Args
+  import TaggedWith
 
   alias ExImap.Error
 
@@ -717,39 +718,27 @@ defmodule ExImap.Server.Conn do
     end
   end
 
-  defp parse_command_tokens([tag_token, cmd_token | rest], conn) do
+  defp parse_command_tokens([tag_token, command_token | args], _conn) do
     case token_string(tag_token) do
-      nil ->
-        {:syntax, "*", "expected tag"}
-
-      tag ->
-        case token_string(cmd_token) do
-          nil ->
-            {:syntax, tag, "expected command"}
-
-          command ->
-            name = String.upcase(command)
-
-            if name == "UID" do
-              case rest do
-                [sub_token | args] ->
-                  case token_string(sub_token) do
-                    nil -> {:syntax, tag, "expected UID subcommand"}
-                    sub -> {:ok, tag, "UID " <> String.upcase(sub), :uid, args}
-                  end
-
-                [] ->
-                  {:syntax, tag, "expected UID subcommand"}
-              end
-            else
-              _ = conn
-              {:ok, tag, name, :seq, rest}
-            end
-        end
+      nil -> {:syntax, "*", "expected tag"}
+      tag -> parse_command_name(tag, keyword(command_token), args)
     end
   end
 
   defp parse_command_tokens(_, _conn), do: {:syntax, "*", "invalid command"}
+
+  defp parse_command_name(tag, nil, _args), do: {:syntax, tag, "expected command"}
+
+  defp parse_command_name(tag, "UID", args) do
+    with [token | args] <- args,
+         command when is_binary(command) <- keyword(token) do
+      {:ok, tag, "UID " <> command, :uid, args}
+    else
+      _ -> {:syntax, tag, "expected UID subcommand"}
+    end
+  end
+
+  defp parse_command_name(tag, command, args), do: {:ok, tag, command, :seq, args}
 
   defp safe_dispatch(tag, name, num_kind, args, conn) do
     try do
@@ -1092,38 +1081,24 @@ defmodule ExImap.Server.Conn do
   # --- AUTHENTICATE / SASL ---------------------------------------------------
 
   defp handle_authenticate(tag, args, conn) do
-    case args do
-      [mech_token | rest] ->
-        case token_string(mech_token) do
-          nil ->
-            {:error, syntax("expected SASL mechanism"), conn}
-
-          mech ->
-            mechanism = String.upcase(mech)
-
-            case parse_optional_sasl_initial(rest) do
-              {:ok, initial} ->
-                case check_state(conn, :not_authenticated) do
-                  {:error, error} ->
-                    {:error, error, conn}
-
-                  {:ok, conn} ->
-                    case check_can_auth(conn) do
-                      :ok -> run_sasl(conn, tag, mechanism, initial)
-                      {:error, error} -> {:error, error, conn}
-                    end
-                end
-
-              {:error, :malformed} ->
-                {:error, %Error{type: :bad, text: "Malformed SASL response"}, conn}
-
-              {:error, :syntax} ->
-                {:error, syntax("expected SASL initial response"), conn}
-            end
-        end
-
-      [] ->
+    tagged_with mechanism: [token | rest] <- args,
+                mechanism: mechanism when is_binary(mechanism) <- keyword(token),
+                initial: {:ok, initial} <- parse_optional_sasl_initial(rest),
+                allowed: {:ok, conn} <- check_state(conn, :not_authenticated),
+                allowed: :ok <- check_can_auth(conn) do
+      run_sasl(conn, tag, mechanism, initial)
+    else
+      {:mechanism, _} ->
         {:error, syntax("expected SASL mechanism"), conn}
+
+      {:initial, {:error, :malformed}} ->
+        {:error, %Error{type: :bad, text: "Malformed SASL response"}, conn}
+
+      {:initial, {:error, :syntax}} ->
+        {:error, syntax("expected SASL initial response"), conn}
+
+      {:allowed, {:error, error}} ->
+        {:error, error, conn}
     end
   end
 
@@ -1156,31 +1131,34 @@ defmodule ExImap.Server.Conn do
   end
 
   defp run_sasl(conn, tag, mechanism, initial) do
-    if session_export?(conn.session, :authenticate, 2) do
-      case dispatch_session(conn, :authenticate, [mechanism]) do
-        {:ok, session, sasl_server} ->
-          conn = %{conn | session: session}
+    cond do
+      session_export?(conn.session, :authenticate, 2) ->
+        run_custom_sasl(conn, tag, mechanism, initial)
 
-          response =
-            case initial do
-              :none -> nil
-              {:initial, data} -> data
-            end
-
-          custom_sasl_step(conn, tag, mechanism, sasl_server, response)
-
-        {:error, reason} ->
-          {:error, reason, conn}
-
-        other ->
-          {:error, other, conn}
-      end
-    else
-      if mechanism == "PLAIN" do
+      mechanism == "PLAIN" ->
         run_sasl_plain(conn, tag, initial)
-      else
+
+      true ->
         {:error, %Error{type: :no, text: "SASL mechanism not supported"}, conn}
+    end
+  end
+
+  defp run_custom_sasl(conn, tag, mechanism, initial) do
+    response =
+      case initial do
+        :none -> nil
+        {:initial, data} -> data
       end
+
+    case dispatch_session(conn, :authenticate, [mechanism]) do
+      {:ok, session, sasl_server} ->
+        custom_sasl_step(%{conn | session: session}, tag, mechanism, sasl_server, response)
+
+      {:error, reason} ->
+        {:error, reason, conn}
+
+      other ->
+        {:error, other, conn}
     end
   end
 
@@ -1202,29 +1180,25 @@ defmodule ExImap.Server.Conn do
   end
 
   defp finish_plain(conn, tag, response) do
-    case split_plain_response(response) do
-      {:ok, authzid, username, password} ->
-        if authzid != "" and authzid != username do
-          {:error,
-           %Error{type: :no, code: :authorizationfailed, text: "SASL identity not supported"},
-           conn}
-        else
-          case dispatch_session(conn, :login, [username, password]) do
-            {:ok, session} ->
-              conn = %{conn | session: session, state: :authenticated}
-              write_capability_ok(conn, tag, "PLAIN authentication successful")
-              {:no_auto, conn}
-
-            {:error, reason} ->
-              {:error, reason, conn}
-
-            other ->
-              {:error, other, conn}
-          end
-        end
-
-      :error ->
+    tagged_with response: {:ok, authzid, username, password} <- split_plain_response(response),
+                identity: true <- authzid in ["", username],
+                login: {:ok, session} <- dispatch_session(conn, :login, [username, password]) do
+      conn = %{conn | session: session, state: :authenticated}
+      write_capability_ok(conn, tag, "PLAIN authentication successful")
+      {:no_auto, conn}
+    else
+      {:response, :error} ->
         {:error, %Error{type: :bad, text: "Malformed SASL response"}, conn}
+
+      {:identity, false} ->
+        {:error,
+         %Error{type: :no, code: :authorizationfailed, text: "SASL identity not supported"}, conn}
+
+      {:login, {:error, reason}} ->
+        {:error, reason, conn}
+
+      {:login, other} ->
+        {:error, other, conn}
     end
   end
 
@@ -1315,25 +1289,17 @@ defmodule ExImap.Server.Conn do
 
   defp read_sasl_line(conn) do
     case take_line(conn) do
-      {:ok, line, conn} ->
-        if line == "*" do
-          {:cancel, conn}
-        else
-          data =
-            if line == "=" do
-              {:ok, <<>>}
-            else
-              Base.decode64(line)
-            end
+      {:ok, "*", conn} -> {:cancel, conn}
+      {:ok, "=", conn} -> {:ok, <<>>, conn}
+      {:ok, line, conn} -> decode_sasl_line(line, conn)
+      {:eof, conn} -> {:eof, conn}
+    end
+  end
 
-          case data do
-            {:ok, decoded} -> {:ok, decoded, conn}
-            :error -> {:error, %Error{type: :bad, text: "Malformed SASL response"}, conn}
-          end
-        end
-
-      {:eof, conn} ->
-        {:eof, conn}
+  defp decode_sasl_line(line, conn) do
+    case Base.decode64(line) do
+      {:ok, decoded} -> {:ok, decoded, conn}
+      :error -> {:error, %Error{type: :bad, text: "Malformed SASL response"}, conn}
     end
   end
 
@@ -1456,25 +1422,14 @@ defmodule ExImap.Server.Conn do
 
   defp parse_create_options([]), do: {:ok, [], []}
 
-  defp parse_create_options([param_list | rest]) when is_list(param_list) do
-    case param_list do
-      [name | attrs_rest] when is_binary(name) ->
-        if String.upcase(name) == "USE" do
-          case attrs_rest do
-            [attrs] when is_list(attrs) ->
-              with {:ok, parsed} <- parse_mailbox_attrs(attrs) do
-                {:ok, parsed, rest}
-              end
-
-            _ ->
-              {:error, client_bug("unknown CREATE parameter")}
-          end
-        else
-          {:error, client_bug("unknown CREATE parameter")}
-        end
-
-      _ ->
-        {:error, client_bug("unknown CREATE parameter")}
+  defp parse_create_options([params | rest]) when is_list(params) do
+    tagged_with use: [name, attrs] when is_binary(name) and is_list(attrs) <- params,
+                use: "USE" <- keyword(name),
+                attrs: {:ok, attrs} <- parse_mailbox_attrs(attrs) do
+      {:ok, attrs, rest}
+    else
+      {:use, _} -> {:error, client_bug("unknown CREATE parameter")}
+      {:attrs, error} -> error
     end
   end
 
