@@ -4,7 +4,59 @@ Rules for this repository, adapted from
 [phoenix-base](https://github.com/drselump14/phoenix-base) `AGENTS.md`
 (Elixir, Mix and test guidelines).
 
+## Project guidelines
+
+- This library has **no Hex dependencies**, only OTP. Keep it that way: do not
+  add one, not even a small helper, unless asked.
+
 ## Elixir guidelines
+
+- **Never** nest `case`, `cond` or `if` inside another `case`, `cond`, `if` or
+  `with` (or its `else`) to check one step after another. Flatten the steps into
+  one `with`. When `else` must tell which step failed, tag each step by hand
+  (the `tagged_with` package does the same, but would be a dependency):
+
+  **Never do this**:
+
+      case validate_email(params) do
+        :ok ->
+          case validate_age(params) do
+            :ok -> :ok
+            {:error, reason} -> {:error, {:invalid_age, reason}}
+          end
+
+        {:error, reason} ->
+          {:error, {:invalid_email, reason}}
+      end
+
+  **Always** do this:
+
+      with {:email, :ok} <- {:email, validate_email(params)},
+           {:age, :ok} <- {:age, validate_age(params)} do
+        :ok
+      else
+        {:email, {:error, reason}} -> {:error, {:invalid_email, reason}}
+        {:age, {:error, reason}} -> {:error, {:invalid_age, reason}}
+      end
+
+  - **Always untag in `else`.** Callers match on `{:error, reason}`, not on
+    `{:age, {:error, reason}}`.
+  - Leave the tags out when every failure is returned as it is.
+  - Where the steps are not sequential (branching on a value), use private
+    functions with several clauses instead.
+  - Some older functions still nest, such as `handle_append/3` in
+    `server/conn.ex`. Flatten them when you change them.
+
+- Prefer the pipe operator for function calls in new code:
+  `message |> header("Date")`, not `header(message, "Date")`.
+- Name every pattern-matched parameter in new code, so that a clause says what
+  the argument is and not only which value it holds:
+
+      # Avoid
+      def lookup(nil, nil), do: :not_found
+
+      # Prefer
+      def lookup(nil = _account_id, nil = _user_id), do: :not_found
 
 - Elixir lists **do not support index based access via the access syntax**.
 
@@ -47,8 +99,7 @@ Rules for this repository, adapted from
   `Ecto.Changeset.get_field/2` for changesets.
 - Elixir's standard library has everything necessary for date and time
   manipulation. Familiarize yourself with the common `Time`, `Date`,
-  `DateTime`, and `Calendar` interfaces as necessary. **Never** install
-  additional dependencies unless asked.
+  `DateTime`, and `Calendar` interfaces as necessary.
 - Don't use `String.to_atom/1` on user input (memory leak risk). Wire input
   (especially IMAP command/atom names) must be mapped through explicit maps.
 - Predicate function names should not start with `is_` and should end in a

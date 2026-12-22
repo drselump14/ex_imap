@@ -25,7 +25,7 @@ defmodule ExImap.MixProject do
   defp elixirc_paths(:test), do: ["lib", "test/support"]
   defp elixirc_paths(_), do: ["lib"]
 
-  defp deps, do: [{:tagged_with, "~> 0.2.0"}]
+  defp deps, do: []
 
   defp aliases do
     [precommit: ["compile --warnings-as-errors", "format --check-formatted", "test"]]

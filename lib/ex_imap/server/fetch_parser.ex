@@ -3,7 +3,6 @@ defmodule ExImap.Server.FetchParser do
   # Parses the data items of a FETCH command.
 
   import ExImap.Server.Args
-  import TaggedWith
 
   alias ExImap.Error
 
@@ -86,11 +85,10 @@ defmodule ExImap.Server.FetchParser do
   end
 
   defp parse_fetch_item_list([token | rest], options, writer_options) do
-    tagged_with name: name when is_binary(name) <- token_string(token),
-                macro: false <- String.upcase(name) in ["ALL", "FAST", "FULL"],
-                item:
-                  {:ok, options, writer_options} <-
-                    parse_single_fetch_item(name, options, writer_options) do
+    with {:name, name} when is_binary(name) <- {:name, token_string(token)},
+         {:macro, false} <- {:macro, String.upcase(name) in ["ALL", "FAST", "FULL"]},
+         {:item, {:ok, options, writer_options}} <-
+           {:item, parse_single_fetch_item(name, options, writer_options)} do
       parse_fetch_item_list(rest, options, writer_options)
     else
       {:name, nil} -> {:error, "expected FETCH data item"}
@@ -411,9 +409,9 @@ defmodule ExImap.Server.FetchParser do
   defp parse_header_fields_list(rest, keyword) do
     list = rest |> binary_part(byte_size(keyword), byte_size(rest) - byte_size(keyword))
 
-    tagged_with open: "(" <> fields <- String.trim_leading(list),
-                close: [fields, trailing] <- String.split(fields, ")", parts: 2),
-                trailing: "" <- String.trim(trailing) do
+    with {:open, "(" <> fields} <- {:open, String.trim_leading(list)},
+         {:close, [fields, trailing]} <- {:close, String.split(fields, ")", parts: 2)},
+         {:trailing, ""} <- {:trailing, String.trim(trailing)} do
       parse_header_field_tokens(fields)
     else
       {:open, _} -> {:error, syntax("expected header field list")}

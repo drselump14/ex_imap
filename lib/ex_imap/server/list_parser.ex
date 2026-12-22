@@ -3,7 +3,6 @@ defmodule ExImap.Server.ListParser do
   # Parses the arguments of LIST, and the data items of STATUS.
 
   import ExImap.Server.Args
-  import TaggedWith
 
   alias ExImap.Error
   alias ExImap.Server.{ListOptions, StatusOptions}
@@ -137,9 +136,9 @@ defmodule ExImap.Server.ListParser do
   defp parse_list_return([], options), do: {:ok, options}
 
   defp parse_list_return([keyword, list | rest], options) when is_list(list) do
-    tagged_with keyword: "RETURN" <- keyword(keyword),
-                options: {:ok, options} <- apply_return_options(list, options),
-                rest: [] <- rest do
+    with {:keyword, "RETURN"} <- {:keyword, keyword(keyword)},
+         {:options, {:ok, options}} <- {:options, apply_return_options(list, options)},
+         {:rest, []} <- {:rest, rest} do
       {:ok, options}
     else
       {:keyword, _} -> {:error, syntax("expected RETURN")}

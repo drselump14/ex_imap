@@ -3,7 +3,6 @@ defmodule ExImap.Server.SearchParser do
   # Parses the arguments of a SEARCH command.
 
   import ExImap.Server.Args
-  import TaggedWith
 
   alias ExImap.Error
   alias ExImap.Server.{Decoder, SearchCriteria, SearchOptions}
@@ -24,10 +23,11 @@ defmodule ExImap.Server.SearchParser do
   end
 
   defp parse_search_return([token | rest] = args) do
-    tagged_with return: "RETURN" <- keyword(token),
-                list: [list | keys] when is_list(list) <- rest,
-                options: {:ok, options} <- apply_search_return_options(list, %SearchOptions{}),
-                keys: [_ | _] <- keys do
+    with {:return, "RETURN"} <- {:return, keyword(token)},
+         {:list, [list | keys]} when is_list(list) <- {:list, rest},
+         {:options, {:ok, options}} <-
+           {:options, apply_search_return_options(list, %SearchOptions{})},
+         {:keys, [_ | _]} <- {:keys, keys} do
       {:ok, options, true, keys}
     else
       {:return, _other_key} -> {:ok, %SearchOptions{}, false, args}
@@ -54,10 +54,10 @@ defmodule ExImap.Server.SearchParser do
   end
 
   defp parse_search_charset([token | rest] = args) do
-    tagged_with charset: "CHARSET" <- keyword(token),
-                name: [name | keys] <- rest,
-                supported: name when name in ["US-ASCII", "UTF-8"] <- keyword(name),
-                keys: [_ | _] <- keys do
+    with {:charset, "CHARSET"} <- {:charset, keyword(token)},
+         {:name, [name | keys]} <- {:name, rest},
+         {:supported, name} when name in ["US-ASCII", "UTF-8"] <- {:supported, keyword(name)},
+         {:keys, [_ | _]} <- {:keys, keys} do
       {:ok, keys}
     else
       {:charset, _other_key} ->

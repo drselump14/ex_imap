@@ -9,7 +9,6 @@ defmodule ExImap.Server.Conn do
   """
 
   import ExImap.Server.Args
-  import TaggedWith
 
   alias ExImap.Error
 
@@ -1081,11 +1080,11 @@ defmodule ExImap.Server.Conn do
   # --- AUTHENTICATE / SASL ---------------------------------------------------
 
   defp handle_authenticate(tag, args, conn) do
-    tagged_with mechanism: [token | rest] <- args,
-                mechanism: mechanism when is_binary(mechanism) <- keyword(token),
-                initial: {:ok, initial} <- parse_optional_sasl_initial(rest),
-                allowed: {:ok, conn} <- check_state(conn, :not_authenticated),
-                allowed: :ok <- check_can_auth(conn) do
+    with {:mechanism, [token | rest]} <- {:mechanism, args},
+         {:mechanism, mechanism} when is_binary(mechanism) <- {:mechanism, keyword(token)},
+         {:initial, {:ok, initial}} <- {:initial, parse_optional_sasl_initial(rest)},
+         {:allowed, {:ok, conn}} <- {:allowed, check_state(conn, :not_authenticated)},
+         {:allowed, :ok} <- {:allowed, check_can_auth(conn)} do
       run_sasl(conn, tag, mechanism, initial)
     else
       {:mechanism, _} ->
@@ -1180,9 +1179,11 @@ defmodule ExImap.Server.Conn do
   end
 
   defp finish_plain(conn, tag, response) do
-    tagged_with response: {:ok, authzid, username, password} <- split_plain_response(response),
-                identity: true <- authzid in ["", username],
-                login: {:ok, session} <- dispatch_session(conn, :login, [username, password]) do
+    with {:response, {:ok, authzid, username, password}} <-
+           {:response, split_plain_response(response)},
+         {:identity, true} <- {:identity, authzid in ["", username]},
+         {:login, {:ok, session}} <-
+           {:login, dispatch_session(conn, :login, [username, password])} do
       conn = %{conn | session: session, state: :authenticated}
       write_capability_ok(conn, tag, "PLAIN authentication successful")
       {:no_auto, conn}
@@ -1423,9 +1424,9 @@ defmodule ExImap.Server.Conn do
   defp parse_create_options([]), do: {:ok, [], []}
 
   defp parse_create_options([params | rest]) when is_list(params) do
-    tagged_with use: [name, attrs] when is_binary(name) and is_list(attrs) <- params,
-                use: "USE" <- keyword(name),
-                attrs: {:ok, attrs} <- parse_mailbox_attrs(attrs) do
+    with {:use, [name, attrs]} when is_binary(name) and is_list(attrs) <- {:use, params},
+         {:use, "USE"} <- {:use, keyword(name)},
+         {:attrs, {:ok, attrs}} <- {:attrs, parse_mailbox_attrs(attrs)} do
       {:ok, attrs, rest}
     else
       {:use, _} -> {:error, client_bug("unknown CREATE parameter")}
