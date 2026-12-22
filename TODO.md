@@ -22,7 +22,8 @@ Last updated 2026-12-22. Run `mix precommit` before and after changes.
 
 ## Client, still missing from the port
 
-- [ ] Streaming FETCH bodies and large METADATA values.
+- [ ] Streaming FETCH bodies and large METADATA values. Decide on an API first.
+      Bodies are held in memory now, and a 20 MB body takes about 35 ms locally.
 
 ## Done on 2026-12-22
 
@@ -36,3 +37,10 @@ Last updated 2026-12-22. Run `mix precommit` before and after changes.
 - Client: `:searchres` as a message set. Added the `mix precommit` alias.
 - Server: dates keep their time zone, EXAMINE is read-only, and SASL backends,
   UNAUTHENTICATE and pipelined STARTTLS have tests.
+- Compared both servers on random commands and messages, and fixed what differed:
+  `~` in names, parts without a header, address groups, quoted local parts, names
+  in comments, message IDs, RFC 2231 parameters. A small version of this is in
+  `server_wire_test.exs` ("random messages").
+- Server: listen backlog, stop when the acceptor dies, faster updates with many
+  sessions, connections left open after a pipelined STARTTLS.
+- Client: a malformed response code no longer makes a command time out.

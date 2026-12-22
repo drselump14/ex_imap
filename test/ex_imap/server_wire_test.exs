@@ -272,4 +272,29 @@ defmodule ExImap.ServerWireTest do
       )
     )
   end
+
+  test "random messages", %{servers: s} do
+    :rand.seed(:exsss, {1, 2, 3})
+    messages = for _ <- 1..80, do: append("box", ExImap.RandomMessage.generate())
+
+    items = [
+      "(ENVELOPE BODYSTRUCTURE BODY RFC822.SIZE)",
+      "(BODY.PEEK[] BODY.PEEK[HEADER] BODY.PEEK[TEXT])",
+      "(BODY.PEEK[1] BODY.PEEK[1.MIME] BODY.PEEK[1.HEADER] BODY.PEEK[1.TEXT] BODY.PEEK[1.2])",
+      "(BODY.PEEK[2] BODY.PEEK[2.MIME] BODY.PEEK[2.1] BODY.PEEK[3] BINARY.PEEK[1] BINARY.SIZE[2])",
+      "(BODY.PEEK[HEADER.FIELDS (To Subject)] BODY.PEEK[HEADER.FIELDS.NOT (To Subject)])"
+    ]
+
+    searches = ["SUBJECT hello", "FROM bob", "TEXT three", "BODY hello", "SENTON 3-Dec-2024"]
+
+    compare(
+      s,
+      in_box(
+        messages ++
+          ["SELECT box"] ++
+          for(item <- items, n <- 1..80, do: "FETCH #{n} #{item}") ++
+          for(key <- searches, do: "SEARCH #{key}")
+      )
+    )
+  end
 end
