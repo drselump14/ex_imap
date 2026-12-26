@@ -565,6 +565,31 @@ defmodule ExImap.NumSetTest do
     end
   end
 
+  test "many numbers at once equal one at a time, in any order" do
+    :rand.seed(:exsss, {1, 2, 3})
+
+    for _ <- 1..300 do
+      nums = for _ <- 1..:rand.uniform(30), do: :rand.uniform(41) - 1
+      ranges = for [a, b] <- Enum.chunk_every(nums, 2, 2, :discard), do: {a, b}
+      one_by_one = Enum.reduce(nums, %NumSet{}, &NumSet.add_num(&2, &1))
+      assert NumSet.add_num(%NumSet{}, nums) == one_by_one
+      check_invariants(one_by_one)
+
+      by_range = Enum.reduce(ranges, %NumSet{}, fn {a, b}, s -> NumSet.add_range(s, a, b) end)
+      assert NumSet.new(ranges) == by_range
+      assert NumSet.add_set(one_by_one, by_range) == NumSet.add_set(by_range, one_by_one)
+    end
+  end
+
+  # Quadratic time would take hours here.
+  @tag timeout: 10_000
+  test "the UIDs of a large mailbox" do
+    uids = Enum.map(1..200_000, &(&1 * 2))
+    set = NumSet.new(uids)
+    assert NumSet.to_list!(set) == uids
+    assert NumSet.parse!(to_string(set)) == set
+  end
+
   test "new/1 accepts many shapes" do
     assert to_string(NumSet.new(5)) == "5"
     assert to_string(NumSet.new(1..4)) == "1:4"

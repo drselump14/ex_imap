@@ -359,6 +359,70 @@ defmodule ExImap.ClientTest do
     end
   end
 
+  describe "dead connections during IDLE" do
+    @idling [{:send, @preauth}, {:expect, "T1 IDLE\r\n"}, {:send, "+ idling\r\n"}]
+    @restart [idle_restart: 20, idle_restart_timeout: 50]
+
+    test "no answer to DONE closes the connection" do
+      {c, fs} = start(@idling ++ [{:expect, "DONE\r\n"}, :wait_close], subscribed(@restart))
+
+      assert :ok = Client.idle(c)
+      assert_receive {:ex_imap, ^c, {:closed, :idle_timeout}}, 1_000
+      assert :ok = FakeServer.await(fs)
+    end
+
+    test "no answer to the new IDLE closes the connection" do
+      script =
+        @idling ++
+          [
+            {:expect, "DONE\r\n"},
+            {:send, "T1 OK done\r\n"},
+            {:expect, "T2 IDLE\r\n"},
+            :wait_close
+          ]
+
+      {c, fs} = start(script, subscribed(@restart))
+
+      assert :ok = Client.idle(c)
+      assert_receive {:ex_imap, ^c, {:closed, :idle_timeout}}, 1_000
+      assert :ok = FakeServer.await(fs)
+    end
+
+    test "an answered restart keeps the connection past the deadline" do
+      script =
+        @idling ++
+          [
+            {:expect, "DONE\r\n"},
+            {:send, "T1 OK done\r\n"},
+            {:expect, "T2 IDLE\r\n"},
+            {:send, "+ idling\r\n"},
+            {:sleep, 300},
+            {:send, "* 5 EXISTS\r\n"}
+          ]
+
+      {c, fs} = start(script, subscribed(idle_restart: 1_000, idle_restart_timeout: 100))
+
+      assert :ok = Client.idle(c)
+      assert :ok = FakeServer.await(fs)
+      assert_receive {:ex_imap, ^c, {:exists, 5}}
+      refute_received {:ex_imap, ^c, {:closed, _}}
+    end
+
+    defp subscribed(opts), do: [subscriber: self()] ++ opts
+  end
+
+  test "status reports and crash logs leave out credentials" do
+    {c, _fs} = start([{:send, @greet}])
+    ref = make_ref()
+    send(c, {:"$gen_call", {self(), ref}, {:cmd, :login, {"u", "hunter2"}}})
+    assert [%{kind: :login}] = :sys.get_state(c).pending
+
+    refute c |> :sys.get_status() |> inspect(limit: :infinity) =~ "hunter2"
+
+    message = {:"$gen_call", {self(), ref}, {:cmd, :login, {"u", "hunter2"}}}
+    refute inspect(Client.format_status(%{message: message})) =~ "hunter2"
+  end
+
   describe "connection edge cases" do
     test "BYE and close are reported; pending callers get :closed" do
       {c, fs} =

@@ -24,6 +24,11 @@ defmodule ExImap.Client do
     * `:subscriber` - pid that receives unilateral data (see below)
     * `:idle_restart` - how long an IDLE runs before it is transparently
       restarted (default 28 minutes; RFC 2177 servers may drop at 30)
+    * `:idle_restart_timeout` - how long the server may take to answer each
+      step of such a restart (default 30s). After that the connection counts
+      as dead and closes with reason `:idle_timeout`
+    * `:keepalive` - TCP keepalive: `true` (default), `false`, or times in
+      seconds such as `[idle: 30, interval: 10, count: 3]` (the defaults)
     * `:debug` - log raw protocol traffic via `Logger.debug/1`
     * `:name` - GenServer name
 
@@ -68,6 +73,7 @@ defmodule ExImap.Client do
     GetMetadataData,
     GetMetadataDepth,
     GetMetadataOptions,
+    Keepalive,
     Message,
     MyRightsData,
     Notify,
@@ -86,6 +92,7 @@ defmodule ExImap.Client do
 
   @default_timeout 60_000
   @default_idle_restart :timer.minutes(28)
+  @default_idle_restart_timeout :timer.seconds(30)
 
   @imap4rev2_caps ~w(NAMESPACE UNSELECT UIDPLUS ESEARCH SEARCHRES ENABLE IDLE SASL-IR
                      LIST-EXTENDED LIST-STATUS MOVE LITERAL- STATUS=SIZE CHILDREN)
@@ -496,7 +503,7 @@ defmodule ExImap.Client do
   end
 
   defp connect(st, host, port, true, timeout) do
-    case :ssl.connect(host, port, ssl_opts(st, host), timeout) do
+    case :ssl.connect(host, port, ssl_opts(st, host) ++ keepalive_opts(st), timeout) do
       {:ok, s} -> {:ok, %{st | socket: s, transport: :ssl}}
       err -> err
     end
@@ -506,13 +513,15 @@ defmodule ExImap.Client do
     case :gen_tcp.connect(
            host,
            port,
-           [:binary, active: false, packet: :raw, nodelay: true],
+           [:binary, active: false, packet: :raw, nodelay: true] ++ keepalive_opts(st),
            timeout
          ) do
       {:ok, s} -> {:ok, %{st | socket: s, transport: :gen_tcp}}
       err -> err
     end
   end
+
+  defp keepalive_opts(st), do: st.opts |> Keyword.get(:keepalive, true) |> Keepalive.socket_opts()
 
   defp ssl_opts(st, host) do
     base =
@@ -693,7 +702,7 @@ defmodule ExImap.Client do
 
     try do
       parts = [cmd.tag, " ", encode(cmd.kind, cmd.args, ctx), "\r\n"]
-      cmd = %{cmd | segments: Encoder.segments(parts)}
+      cmd = %{cmd | args: parse_set(cmd.kind, cmd.args), segments: Encoder.segments(parts)}
       st = %{st | pending: st.pending ++ [cmd]}
 
       st =
@@ -709,6 +718,12 @@ defmodule ExImap.Client do
         st
     end
   end
+
+  # Every FETCH response is compared with the set, so build it only once.
+  defp parse_set(kind, args) when kind in [:fetch, :store] and elem(args, 1) != :searchres,
+    do: put_elem(args, 1, NumSet.new(elem(args, 1)))
+
+  defp parse_set(_kind, args), do: args
 
   defp new_idle(from), do: %{phase: :starting, from: from, stop_from: nil, timer: nil}
 
@@ -785,14 +800,51 @@ defmodule ExImap.Client do
   def handle_info({:idle_restart, tag}, %{idle: %{phase: :idling}} = st) do
     if Enum.any?(st.pending, &(&1.tag == tag)) do
       st = send_data(st, "DONE\r\n")
-      {:noreply, %{st | idle: %{st.idle | phase: :restarting, timer: nil}}}
+      {:noreply, start_idle_deadline(%{st | idle: %{st.idle | phase: :restarting}}, tag)}
     else
       {:noreply, st}
     end
   end
 
   def handle_info({:idle_restart, _}, st), do: {:noreply, st}
+
+  # The server did not answer a restart. A deadline that fired just before the
+  # answer arrived is stale: its command is done, or is idling again.
+  def handle_info({:idle_deadline, tag}, %{idle: %{phase: phase}} = st) when phase != :idling do
+    case find_cmd(st, tag) do
+      nil -> {:noreply, st}
+      _cmd -> {:stop, :normal, shutdown(st, :idle_timeout)}
+    end
+  end
+
+  def handle_info({:idle_deadline, _tag}, st), do: {:noreply, st}
   def handle_info(_msg, st), do: {:noreply, st}
+
+  # Crash reports and :sys.get_status/1 must not show passwords or tokens.
+  @impl true
+  def format_status(status) do
+    status
+    |> Map.replace_lazy(:state, &redact_state/1)
+    |> Map.replace_lazy(:message, &redact_message/1)
+  end
+
+  defp redact_state(%__MODULE__{} = st) do
+    outbox = :queue.filtermap(&{true, redact_cmd(&1)}, st.outbox)
+    %{st | pending: Enum.map(st.pending, &redact_cmd/1), outbox: outbox}
+  end
+
+  defp redact_state(state), do: state
+
+  defp redact_cmd(%{kind: kind} = cmd) when kind in [:login, :authenticate],
+    do: %{cmd | args: :redacted, segments: []}
+
+  defp redact_cmd(cmd), do: cmd
+
+  defp redact_message({:"$gen_call", from, {:cmd, kind, _args}})
+       when kind in [:login, :authenticate],
+       do: {:"$gen_call", from, {:cmd, kind, :redacted}}
+
+  defp redact_message(message), do: message
 
   @impl true
   def terminate(_reason, st) do
@@ -989,6 +1041,7 @@ defmodule ExImap.Client do
 
   defp idle_continued(st, cmd) do
     idle = st.idle
+    cancel_idle_timer(idle)
 
     cond do
       idle.stop_from != nil ->
@@ -1002,6 +1055,12 @@ defmodule ExImap.Client do
         timer = Process.send_after(self(), {:idle_restart, cmd.tag}, restart)
         %{st | idle: %{idle | phase: :idling, from: nil, timer: timer}}
     end
+  end
+
+  defp start_idle_deadline(st, tag) do
+    timeout = Keyword.get(st.opts, :idle_restart_timeout, @default_idle_restart_timeout)
+    timer = Process.send_after(self(), {:idle_deadline, tag}, timeout)
+    %{st | idle: %{st.idle | timer: timer}}
   end
 
   defp cancel_idle_timer(%{timer: t}) when is_reference(t), do: Process.cancel_timer(t)
@@ -1023,8 +1082,10 @@ defmodule ExImap.Client do
 
       idle.phase == :restarting and idle.stop_from == nil ->
         # Transparent restart: issue a fresh IDLE with no caller waiting.
+        tag = "T#{st.tag_n + 1}"
+
         start_command(%{st | idle: nil}, %{
-          tag: "T#{st.tag_n + 1}",
+          tag: tag,
           kind: :idle,
           args: nil,
           from: nil,
@@ -1033,6 +1094,7 @@ defmodule ExImap.Client do
           sasl_started: false
         })
         |> Map.update!(:tag_n, &(&1 + 1))
+        |> start_idle_deadline(tag)
 
       true ->
         reply(idle.stop_from, :ok)
@@ -1662,7 +1724,6 @@ defmodule ExImap.Client do
   defp set_match?(:searchres, _uid?, _msg), do: true
 
   defp set_match?(set, uid?, msg) do
-    set = NumSet.new(set)
     num = if uid?, do: msg.uid, else: msg.seq
     NumSet.dynamic?(set) or (num != nil and NumSet.contains?(set, num))
   end
@@ -1891,7 +1952,9 @@ defmodule ExImap.Client do
 
   defp debug(st, dir, data) do
     if st.opts[:debug] do
-      Logger.debug(fn -> "ex_imap #{dir}: " <> inspect(IO.iodata_to_binary(data), limit: 2000) end)
+      Logger.debug(fn ->
+        "ex_imap #{dir}: " <> inspect(IO.iodata_to_binary(data), limit: 2000)
+      end)
     end
   end
 end

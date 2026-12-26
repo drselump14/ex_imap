@@ -35,12 +35,15 @@ defmodule ExImap.NumSet do
   def new(%Range{} = r), do: new([r])
 
   def new(list) when is_list(list) do
-    Enum.reduce(list, %__MODULE__{}, fn
-      n, acc when is_integer(n) -> add_num(acc, n)
-      %Range{first: a, last: b}, acc -> add_range(acc, a, b)
-      {a, b}, acc -> add_range(acc, star(a), star(b))
-      :*, acc -> add_num(acc, 0)
-    end)
+    ranges =
+      Enum.map(list, fn
+        n when is_integer(n) -> {n, n}
+        %Range{first: a, last: b} -> ordered(a, b)
+        {a, b} -> ordered(star(a), star(b))
+        :* -> {0, 0}
+      end)
+
+    insert(%__MODULE__{}, ranges)
   end
 
   defp star(:*), do: 0
@@ -52,22 +55,19 @@ defmodule ExImap.NumSet do
 
   @doc "Adds numbers to the set (`0` means `*`)."
   @spec add_num(t, non_neg_integer | [non_neg_integer]) :: t
-  def add_num(set, nums) when is_list(nums), do: Enum.reduce(nums, set, &add_num(&2, &1))
-  def add_num(%__MODULE__{} = set, n) when is_integer(n), do: insert(set, {n, n})
+  def add_num(set, nums) when is_list(nums), do: insert(set, Enum.map(nums, &{&1, &1}))
+  def add_num(%__MODULE__{} = set, n) when is_integer(n), do: insert(set, [{n, n}])
 
   @doc "Adds the range `start:stop` (either bound may be `0` meaning `*`)."
   @spec add_range(t, non_neg_integer, non_neg_integer) :: t
-  def add_range(%__MODULE__{} = set, start, stop) do
-    if (stop < start and stop != 0) or start == 0 do
-      insert(set, {stop, start})
-    else
-      insert(set, {start, stop})
-    end
-  end
+  def add_range(%__MODULE__{} = set, start, stop), do: insert(set, [ordered(start, stop)])
+
+  defp ordered(start, stop) when (stop < start and stop != 0) or start == 0, do: {stop, start}
+  defp ordered(start, stop), do: {start, stop}
 
   @doc "Union of two sets."
   @spec add_set(t, t) :: t
-  def add_set(%__MODULE__{} = s, %__MODULE__{ranges: t}), do: Enum.reduce(t, s, &insert(&2, &1))
+  def add_set(%__MODULE__{} = s, %__MODULE__{ranges: t}), do: insert(s, t)
 
   @doc "True if the set contains `*` or `n:*`."
   @spec dynamic?(t) :: boolean
@@ -119,12 +119,16 @@ defmodule ExImap.NumSet do
   def parse(str) when is_binary(str) do
     str
     |> String.split(",")
-    |> Enum.reduce_while({:ok, %__MODULE__{}}, fn part, {:ok, acc} ->
+    |> Enum.reduce_while([], fn part, ranges ->
       case parse_range(part) do
-        {:ok, {a, b}} -> {:cont, {:ok, add_range(acc, a, b)}}
-        :error -> {:halt, {:error, {:bad_num_set, str}}}
+        {:ok, range} -> {:cont, [range | ranges]}
+        :error -> {:halt, :error}
       end
     end)
+    |> case do
+      :error -> {:error, {:bad_num_set, str}}
+      ranges -> {:ok, insert(%__MODULE__{}, ranges)}
+    end
   end
 
   @doc "Like `parse/1` but raises."
@@ -195,8 +199,10 @@ defmodule ExImap.NumSet do
   def merge(_, _), do: :error
 
   # Inserting: keep ranges sorted (with "*" last) and merge neighbours.
-  defp insert(%__MODULE__{ranges: r}, v) do
-    sorted = Enum.sort_by([v | r], &sort_key/1)
+  # Takes all new ranges at once: sorting for each one is far too slow for the
+  # UIDs of a large mailbox.
+  defp insert(%__MODULE__{ranges: r}, new) do
+    sorted = Enum.sort_by(new ++ r, &sort_key/1)
     %__MODULE__{ranges: merge_all(sorted, [])}
   end
 

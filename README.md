@@ -82,6 +82,21 @@ it with `start_link(subscriber: pid)` or `Client.subscribe/2`). It arrives as
 | `{:alert, text}`, `{:bye, text}`, `{:status, :no \| :bad, code, text}` | server messages |
 | `{:closed, reason}` | the connection went away (the client process then stops) |
 
+### Dead connections
+
+A connection in IDLE sends nothing, so a peer that vanished could go unnoticed.
+Two checks end such a connection with `{:closed, reason}`:
+
+* TCP keepalive, on by default: a probe after 30 seconds of silence, then every
+  10 seconds, and the connection ends after 3 unanswered probes. Change it with
+  `keepalive: [idle: 30, interval: 10, count: 3]`, or turn it off with `false`.
+* The IDLE restart (`:idle_restart`, 28 minutes) must be answered within
+  `:idle_restart_timeout` (30 seconds). This also finds a server that hangs while
+  its host still answers probes.
+
+Neither runs while the computer sleeps, and Erlang timers may stop during sleep
+too. After a wake-up, reconnect instead of waiting for them.
+
 ### CONDSTORE / QRESYNC
 
 ```elixir
